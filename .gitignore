@@ -1,0 +1,16 @@
+# PyInstaller 빌드 결과 (python build.py 로 다시 만듦)
+build/
+dist/
+*.spec
+
+# 파이썬
+__pycache__/
+*.pyc
+
+# 광고 영상 작업 중 생기는 파일 (python ad/make_ad.py --stills / ad/music.py 로 다시 만듦)
+ad/stills/
+ad/bgm.wav
+
+# 기타
+.claude/
+*.log
