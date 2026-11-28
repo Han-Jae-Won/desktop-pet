@@ -36,15 +36,22 @@ NOUNS = {   # 담당을 알아보는 낱말
     "habit": r"습관", "stats": r"통계|기록",
 }
 
-DEL = re.compile(r"삭제|지워|지우|취소|없애")
+# 지우기·열기·부르기는 문장 끝에 올 때만 명령 ("예약 취소하라고 알려줘" 의 취소는 내용)
+TAIL = r"(?!\S*(?:라고|다고))\S*(?:\s+(?:해|줘|주세요|줄래|봐|좀|와)\S*)*[.!~?]*\s*$"
+DEL = re.compile(r"(?:^|\s)(?:삭제|지워|지우|취소|없애)" + TAIL)
 DONE = re.compile(r"완료|끝냈|끝났|끝내|다\s?했|했어|체크")
 LIST = re.compile(r"목록|보여|뭐|무엇|몇|있어|남은|남았|확인|알려|어때|\?")
 FIND = re.compile(r"찾|검색")
 ADD = re.compile(r"추가|등록|저장|적어|만들|넣어")
-OPEN = re.compile(r"열어|창\s*(?:띄|켜)")
+ADD_END = re.compile(r"(?:^|\s)(?:추가|등록|저장|적어|만들어|넣어)" + TAIL + r"|메모\s*(?:좀\s*)?(?:해|남겨)" + TAIL)
+WAKE_END = re.compile(r"(?:알려|깨워)" + TAIL)
+OPEN = re.compile(r"(?:열어|창\s*(?:띄|켜))" + TAIL)
 YES = re.compile(r"(?:네|넵|예|응|어|ㅇㅇ|ㅇ|그래|좋아|좋아요|ok|okay|yes|y|해|해줘|지워|지워줘|맞아)[.!~ ]*", re.I)
 NO = re.compile(r"(?:아니|아니요|아니오|아뇨|ㄴㄴ|no|n|취소|됐어|하지\s?마|그만)[.!~ ]*", re.I)
-CALL = re.compile(r"불러|호출|와\s?봐|이리\s?와|오라고|데려와|모여|집합")
+CALL = re.compile(r"(?:불러|호출|와\s?봐|이리\s?와|데려와|모여|집합)" + TAIL)
+ANY_NOUN = "|".join(NOUNS.values())
+LEAD = re.compile(r"\s*(?:" + ANY_NOUN + r")(?:[가-힣\s]{0,8}?[:：]"
+                  r"|(?:에다가|에다|에|으로|로|을|를)?\s*(?:추가|등록|저장)\s+\S)", re.I)
 
 # ---------------------------------------------------------------- 날짜·시각 --
 CLOCK = r"(?:(?:오전|오후|아침|저녁|밤|낮|새벽)\s*)?(?:\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!\s*간)(?:\s*\d{1,2}\s*분|\s*반)?)"
@@ -119,6 +126,15 @@ def find_time(text, now=None):
 
 def has_time(text):
     return any(cut(p, text)[0] for p in (CLOCK, AFTER, EVERY))
+
+
+def is_add(text):
+    """새로 적어 달라는 말인지. 이때는 내용에 든 '취소'·'찾기'·'모여' 같은 낱말을 명령으로 보지 않음."""
+    return bool(LEAD.match(text) or ADD_END.search(text) or (has_time(text) and WAKE_END.search(text)))
+
+
+def command(pattern, text):
+    return not is_add(text) and bool(pattern.search(text))
 
 
 # ---------------------------------------------------------------- 글 다듬기 --
@@ -207,6 +223,10 @@ def detect(text):
     """문장이 어느 담당의 일인지. 모르겠으면 None."""
     if re.match(r"\s*메모\s*[:：]", text):
         return "memo"
+    for role, pat in NOUNS.items():              # '할 일 추가 …', '… 할 일에 추가해 줘'
+        if (LEAD.match(text) and re.match(r"\s*(?:" + pat + r")", text, re.I)) or re.search(
+                r"(?:" + pat + r")(?:에다가|에다|에|으로|로)\s*(?:추가|등록|저장|적어|넣어)" + TAIL, text, re.I):
+            return role
     wake = re.search(r"알려|알림|깨워|리마인", text)
     if has_time(text) and wake:
         return "reminder"
@@ -234,6 +254,7 @@ class Brain:
         self.app = app
         self.last = {}                           # 담당 -> 마지막 목록에 보여 준 것들 (번호로 고르기)
         self.pending = None                      # '네'를 기다리는 일
+        self.recent = None                       # 마지막으로 처리한 담당
 
     # ----- 들어온 말
     def handle(self, text, role, pet=None):
@@ -258,7 +279,7 @@ class Brain:
         small = self.small_talk(text)
         if small:
             return small
-        if re.search(r"도움말|도와줘|뭘? ?할 수 있", text):
+        if not is_add(text) and re.search(r"도움말|도와줘|뭘? ?할 수 있", text):
             return self.help(role)
         want = detect(text)
         if want and want != role:
@@ -268,15 +289,19 @@ class Brain:
         return self.run(role, text, plain=want is None)
 
     def super(self, text, pet):
-        if re.search(r"도움말|도와줘|뭘? ?할 수 있", text):
+        if not is_add(text) and re.search(r"도움말|도와줘|뭘? ?할 수 있", text):
             return [(None, self.help(SUPER))]
-        if CALL.search(text):
+        if command(CALL, text):
             called = self.call(text, pet)
             if called:
                 return [(None, called)]
-        if re.search(r"브리핑|오늘 어때|하루 요약|오늘 요약", text):
+        if not is_add(text) and re.search(r"브리핑|오늘 어때|하루 요약|오늘 요약", text):
             return [(None, self.briefing())]
         want = detect(text)
+        if number(text) is not None and self.recent and (
+                want is None or (self.recent == "todo" and want == "pomo"
+                                 and not re.search(r"뽀모|타이머", text))):
+            want = self.recent                   # '1번 완료'처럼 번호만: 방금 하던 담당의 일
         if want:
             return self.delegate(want, text, pet)
         answer = self.small_talk(text) or self.clock(text) or calc(text)
@@ -325,6 +350,7 @@ class Brain:
         return "누구를 부를까요? 담당이나 캐릭터 이름으로 말해 주세요. 예: 메모 담당 불러줘, 모두 모여"
 
     def run(self, role, text, plain=False):
+        self.recent = role
         return getattr(self, "do_" + role)(text, plain)
 
     # ----- 공통 대화
@@ -427,10 +453,10 @@ class Brain:
             return ("✓ " if i["done"] else "") + i["text"] + (f" ({due})" if due else "")
         if re.match(r"\s*(?:" + noun + r")[가-힣\s]{0,8}?[:：]", text, re.I):
             return self.todo_add(content(text, noun))
-        if OPEN.search(text):
+        if command(OPEN, text):
             app.open_window("todo")
             return "할 일 창을 열었어요."
-        if DEL.search(text):
+        if command(DEL, text):
             it, why = self.choose("todo", text, items, lambda i: i["text"], noun)
             if not it:
                 return why
@@ -439,7 +465,7 @@ class Brain:
                 app.todo_delete(it["id"])
                 return f"'{it['text']}'을(를) 지웠어요."
             return self.ask(f"할 일 '{it['text']}'을(를) 지울까요?", remove)
-        if re.search(r"마감", text) and number(text) is not None:
+        if not is_add(text) and re.search(r"마감", text) and number(text) is not None:
             it, why = self.choose("todo", text, items, lambda i: i["text"], noun)
             if not it:
                 return why
@@ -448,7 +474,7 @@ class Brain:
                 return "마감일을 말해 주세요. 예: 2번 마감 금요일"
             app.todo_set_due(it["id"], day)
             return f"'{it['text']}' 마감을 {it['due']}({prod.due_label(it['due'])[0]})로 정했어요."
-        if ADD.search(text) and not re.search(r"완료\s*(?:처리|해|했)", text):
+        if is_add(text):
             return self.todo_add(content(text, noun))
         if re.search(r"집중", text):
             it, why = self.choose("todo", text, app.todos.pending_sorted(), lambda i: i["text"], noun)
@@ -458,7 +484,7 @@ class Brain:
                 return "집중 타이머를 들 친구가 없어요."
             app.todo_focus(it["id"])
             return f"'{it['text']}'에 집중을 시작했어요. {app.pomo_status()}"
-        if DONE.search(text) and not re.search(r"목록|몇", text):
+        if command(DONE, text) and not re.search(r"목록|몇", text):
             it, why = self.choose("todo", text, app.todos.pending_sorted(), lambda i: i["text"], noun)
             if not it:
                 return why
@@ -491,10 +517,10 @@ class Brain:
         items = app.memos.items
         if re.match(r"\s*메모[가-힣\s]{0,8}?[:：]", text):
             return self.memo_add(content(text, noun))
-        if OPEN.search(text):
+        if command(OPEN, text):
             app.open_window("memos")
             return "메모 목록을 열었어요."
-        if FIND.search(text):
+        if command(FIND, text):
             q = re.sub(r"(?:메모(?:에서|를|을)?|찾아\S*|찾기|검색\S*|줘|주세요|해)(?=\s|$)", " ", text)
             q = " ".join(q.split())
             if not q:
@@ -503,7 +529,7 @@ class Brain:
             self.last["memo"] = hits[:10]
             return (f"'{q}' 메모 {len(hits)}개예요.\n" + self.numbered(hits, lambda m: self.short(m["text"], 60))
                     if hits else f"'{q}'이(가) 들어 있는 메모가 없어요.")
-        if DEL.search(text):
+        if command(DEL, text):
             it, why = self.choose("memo", text, items, lambda m: m["text"], noun)
             if not it:
                 return why
@@ -519,7 +545,7 @@ class Brain:
         if n is not None and LIST.search(text):
             it, why = self.choose("memo", text, items, lambda m: m["text"], noun)
             return it["text"] if it else why
-        if ADD.search(text) or re.search(r"메모\s*(?:해|좀)", text):
+        if is_add(text):
             body = re.sub(r"(?:이?라?고\s*)?메모\s*(?:좀\s*)?(?:해|남겨)\s*(?:줘|주세요|둬)?(?:요)?[.!~]*\s*$", "", text)
             return self.memo_add(content(body, noun))
         if LIST.search(text) or re.fullmatch(r"메모", text):
@@ -548,8 +574,16 @@ class Brain:
 
     def do_reminder(self, text, plain):
         app, noun = self.app, NOUNS["reminder"]
-        if DEL.search(text):
-            it, why = self.choose("reminder", text, self.reminders(), lambda r: r["text"], noun)
+        if command(DEL, text):
+            at, _, rest, _ = find_time(text)
+            same = [r for r in self.reminders() if at and abs(r["at"] - at) < 60]
+            if same and not target(rest, noun):      # '내일 15시 알림 취소해줘': 시각으로 고름
+                if len(same) > 1:
+                    self.last["reminder"] = same
+                    return "여러 개가 있어요. 번호로 말해 주세요.\n" + self.numbered(same, self.reminder_label)
+                it, why = same[0], None
+            else:
+                it, why = self.choose("reminder", text, self.reminders(), lambda r: r["text"], noun)
             if not it:
                 return why
 
@@ -565,7 +599,7 @@ class Brain:
             app.add_reminder(at, body, rep)
             label = prod.repeat_label(rep)
             return f"{fmt_when(at)}에 '{body}' 알려 드릴게요." + (f" ({label})" if label else "")
-        if OPEN.search(text):
+        if command(OPEN, text):
             app.open_reminder_form()
             return "알림 추가 창을 열었어요."
         if ADD.search(text) or re.search(r"알려\s*(?:줘|주세요).*(?:라고|하고)|깨워", text):
@@ -585,7 +619,7 @@ class Brain:
         s = re.sub(r"\s*(?:알림|리마인더)?(?:을|를)?\s*(?:좀\s*|꼭\s*)?(?:알려\s*(?:줘|주세요|줄래|달라)\S*|알려|"
                    r"(?:추가|등록|설정|예약)\s*(?:해)?\s*(?:줘|주세요)?|깨워\s*(?:줘|주세요)?|맞춰\s*(?:줘|주세요)?|"
                    r"울려\s*(?:줘|주세요)?)?(?:요)?[.!~?]*\s*$", "", s)
-        s = re.sub(r"(?:이라고|라고|다고)$", "", s.strip())
+        s = re.sub(r"(?:달라고|이라고|라고|다고)$", "", s.strip())
         return s.strip()[:200] or "알림"
 
     # ----- 뽀모도로
@@ -641,10 +675,10 @@ class Brain:
     def do_timebox(self, text, plain):
         app, noun = self.app, NOUNS["timebox"]
         blocks = self.blocks()
-        if OPEN.search(text):
+        if command(OPEN, text):
             app.open_window("timebox")
             return "오늘 일정 창을 열었어요."
-        if DEL.search(text):
+        if command(DEL, text):
             it, why = self.choose("timebox", text, blocks, lambda b: b["text"], noun)
             if not it:
                 return why
@@ -724,10 +758,10 @@ class Brain:
             return ("✓ " if app.habits.done_today(i) else "□ ") + i["name"] + (f" (연속 {s}일)" if s > 1 else "")
         if re.match(r"\s*습관[가-힣\s]{0,8}?[:：]", text):
             return self.habit_add(content(text, noun))
-        if OPEN.search(text):
+        if command(OPEN, text):
             app.open_window("habits")
             return "습관 창을 열었어요."
-        if DEL.search(text):
+        if command(DEL, text):
             it, why = self.choose("habit", text, items, lambda i: i["name"], noun)
             if not it:
                 return why
@@ -737,9 +771,9 @@ class Brain:
                 self.refresh_habits()
                 return "습관을 지웠어요."
             return self.ask(f"습관 '{it['name']}'과(와) 그동안의 기록을 지울까요?", remove)
-        if ADD.search(text):
+        if is_add(text):
             return self.habit_add(content(text, noun))
-        if DONE.search(text):
+        if command(DONE, text):
             it, why = self.choose("habit", text, items, lambda i: i["name"], noun)
             if not it:
                 return why
@@ -770,7 +804,7 @@ class Brain:
     # ----- 통계
     def do_stats(self, text, plain):
         app = self.app
-        if OPEN.search(text):
+        if command(OPEN, text):
             app.open_window("stats")
             return "통계 창을 열었어요."
         if re.search(r"이번\s?주|주간|일주일", text):
