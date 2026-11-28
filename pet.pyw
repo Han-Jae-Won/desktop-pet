@@ -4,8 +4,9 @@
 
 - 작업 표시줄 위, 그리고 열려 있는 창의 제목 표시줄 위를 걸어다닙니다.
 - 창을 움직이면 위에 탄 고양이도 같이 움직이고, 창이 사라지면 떨어집니다.
-- 왼쪽 클릭: 먹이 주기 (배부름이 차오름, 배고프면 느려지고 투정) / 끌기: 들어서 던지기
-- 성장: 먹기·곡예·술래잡기·시간으로 경험치 -> 레벨 업, 아기(Lv1) -> 어린이(Lv4) -> 어른(Lv8)
+- 왼쪽 클릭: 대화 창 (chatbot.py, 오프라인) / 끌기: 들어서 던지기
+- 한 마리는 슈퍼 비서(왕관): 무슨 일이든 받아 담당 펫을 불러 시킴. 다른 펫은 담당 하나씩
+- 성장: 대화·곡예·술래잡기·시간으로 경험치 -> 레벨 업, 아기(Lv1) -> 어린이(Lv4) -> 어른(Lv8)
   점점 커짐. 친구들 상태는 %LOCALAPPDATA%\\DesktopPets\\pets.json 에 저장
 - 뽀모도로: 친구가 '집중 24:59' 팻말을 들고 다니다가 끝나면 알려 줌 (25/5분, 4번마다 15분)
 - 할 일 알림: '오후 3시', '30분 후' 처럼 적어 두면 그 시간(과 5분 전)에 말풍선+트레이 알림
@@ -45,6 +46,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 import productivity as prod
 import extras as ex
+import chatbot as bot
 from productivity import fmt_when, fmt_minutes, parse_when  # noqa: F401 (parse_when: 테스트용)
 
 APP_NAME = "DesktopPets"
@@ -243,7 +245,7 @@ GRAVITY = 0.7
 LEGS_STAND = ["..KWWK....KWWK..", "..KKKK....KKKK.."]
 LEGS_A = [".KWWK......KWWK.", ".KKKK......KKKK."]
 LEGS_B = ["...KWWK..KWWK...", "...KKKK..KKKK..."]
-COMMON_LINES = ["안녕!", "심심해...", "여기 높다!", "일 열심히 해!", "간식 줘~",
+COMMON_LINES = ["안녕!", "심심해...", "여기 높다!", "일 열심히 해!",
                 "산책 중~", "쉬엄쉬엄 해요", "뭐 해?", "같이 놀자!"]
 
 SPECIES = {
@@ -733,8 +735,6 @@ def load_image_chars():
     캐릭터: {"id"(그림 파일 이름), "name", "mbti", "desc", "hello", "lines", "speed",
              "anim"("걸음걸이/특기/효과", 없으면 CHAR_ANIM 또는 기본값)}"""
     groups, seen = [], set()
-    foods = list(FOODS.values())
-    i = 0
     for gid, gname, folder in group_sources():
         if gid in seen:
             continue
@@ -761,10 +761,8 @@ def load_image_chars():
                                  anim=parse_anim(m.get("anim") or CHAR_ANIM.get(name)),
                                  hello=str(m.get("hello") or hello), lines=lines or ["안녕!"],
                                  speed=float(speed) if isinstance(speed, (int, float))
-                                 else (2.3 if mbti.startswith("E") else 1.9),
-                                 food=foods[i % len(foods)])
+                                 else (2.3 if mbti.startswith("E") else 1.9))
             names.append(name)
-            i += 1
         if names:
             groups.append({"id": gid, "name": gname, "chars": names})
     return groups
@@ -785,7 +783,7 @@ MAX_GROWTH = 3.0
 
 def body_height(level):
     return round(BASE_HEIGHT * (1 + (MAX_GROWTH - 1) * (level - 1) / (MAX_LEVEL - 1)))
-EXP = {"eat": 25, "trick": 12, "trick_fail": 4, "tag": 6, "game": 5, "greet": 2, "time": 2}
+EXP = {"chat": 10, "trick": 12, "trick_fail": 4, "tag": 6, "game": 5, "greet": 2, "time": 2}
 
 
 def exp_need(level):
@@ -884,37 +882,9 @@ def is_night():
     return h >= 23 or h < 6
 
 
-# ---------------------------------------------------------------- 먹이 -----
-FOOD_S = 4
-FOOD_PAL = {"K": "#3a2a20", "F": "#7fb3d5", "E": "#1b1b1b", "C": "#f5f0e1",
-            "O": "#ff8c2b", "G": "#4caf50", "S": "#d9a441", "Y": "#ffc83d",
-            "H": "#c0763a", "R": "#ff5c7a"}
-FOODS = {   # 종류: (반응, 그림)
-    "고양이": ("생선이다!", ["..KKK..K",
-                            ".KFFFKKK",
-                            "KFEFFFFK",
-                            "KFFFFFFK",
-                            ".KFFFKKK",
-                            "..KKK..K"]),
-    "강아지": ("뼈다귀다!", ["KK....KK",
-                            "KCKKKKCK",
-                            ".KCCCCK.",
-                            "KCKKKKCK",
-                            "KK....KK"]),
-    "토끼": ("당근이다!", ["......G.",
-                          "..KKKKGG",
-                          "KKOOOOKG",
-                          "..KKKKG."]),
-    "병아리": ("모이다!", ["..S..S..",
-                          ".S.SS.S.",
-                          "S.SS.SS."]),
-    "곰": ("꿀이다!", [".KKKKKK.",
-                      "KYYYYYYK",
-                      ".KHHHHK.",
-                      "KHHHHHHK",
-                      "KHHHHHHK",
-                      ".KKKKKK."]),
-}
+CROWN = ["Y..Y..Y", "YY.Y.YY", "YYYYYYY", "YRYBYRY", "YYYYYYY"]      # 슈퍼 비서 표시
+CROWN_PAL = {"Y": "#ffc107", "R": "#e53935", "B": "#1e88e5"}
+HEART_PAL = {"R": "#ff5c7a"}
 HEART = [".RR.RR.", "RRRRRRR", "RRRRRRR", ".RRRRR.", "..RRR..", "...R..."]
 
 # 특기·걸음 효과 그림 (도트라서 투명 창에서도 가장자리가 깔끔): 이름: (그림, [색 묶음...], 배율)
@@ -948,7 +918,7 @@ def build_fx_images():
     """{이름: [tk 그림, ...]} (색 묶음마다 하나). tk 창이 만들어진 뒤에 불러야 함."""
     imgs = {k: [grid_image(g, pal, s) for pal in pals] for k, (g, pals, s) in FX_ART.items()}
     imgs["star"] = [grid_image(STAR, STAR_PAL, 2)]
-    imgs["heart"] = [grid_image(HEART, FOOD_PAL, 2)]
+    imgs["heart"] = [grid_image(HEART, HEART_PAL, 2)]
     return imgs
 
 # 고를 수 있는 캐릭터: 그림 캐릭터 그룹들, 하나도 없으면 예전 도트 동물 한 그룹
@@ -983,17 +953,6 @@ def grid_image(grid, pal, scale, skip=lambda c: False):
             if ch != "." and not skip(c):
                 img.put(pal[ch], to=(c * scale, r * scale, c * scale + scale, r * scale + scale))
     return img
-
-
-def build_food_images(grid):
-    """먹을수록 줄어드는 3단계 그림. 'r'은 오른쪽부터, 'l'은 왼쪽부터 베어 먹음."""
-    w = len(grid[0])
-    imgs = {}
-    for stage in range(3):
-        k = round(w * stage / 3)
-        imgs[(stage, "r")] = grid_image(grid, FOOD_PAL, FOOD_S, lambda c, k=k: c >= w - k)
-        imgs[(stage, "l")] = grid_image(grid, FOOD_PAL, FOOD_S, lambda c, k=k: c < k)
-    return imgs
 
 
 def wrap_text(text, font, maxw, max_lines):
@@ -1064,12 +1023,14 @@ class Pet:
         self.lines = COMMON_LINES + sp["lines"] * 2
         self.hello = sp["hello"]
         self.greet_cool = 0
-        self.food_msg, food_grid = sp.get("food") or FOODS[self.species]
-        self.food_imgs = build_food_images(food_grid)
-        self.full = clamp(int(saved.get("full", random.randint(40, 70))), 0, 100)  # 배부름
-        self.food_item = None
-        self.pending_food = False
-        self.eat_t = 0
+        role = saved.get("role")
+        self.role = role if role == bot.SUPER or role in bot.ROLES else None   # 맡은 일
+        self.auto_super = False                # 슈퍼 비서가 없어서 잠깐 맡은 것
+        self.chat_log = []                     # [(말한 이름 / None=나, 글)] (저장하지 않음)
+        self.brain = bot.Brain(app)
+        self.chat_exp_at = 0.0                 # 대화로 경험치를 받은 시각
+        self.called, self.call_ticks = None, 0     # 불려 가는 중: 누구에게
+        self.crown_item = None
         self.hearts = []                       # [(캔버스 아이템, 남은 틱)]
         self.gait, self.move, self.fx_kind = sp.get("anim", DEFAULT_ANIM)
         self.fx = []                           # 효과 조각 [아이템, x, y, vx, vy, 남은 틱, 중력, 흔들림, 깜빡임]
@@ -1165,7 +1126,7 @@ class Pet:
 
     def to_dict(self):
         return {"species": self.species, "coat": self.coat, "level": self.level,
-                "exp": self.exp, "full": self.full, "speed_k": round(self.speed_k, 3)}
+                "exp": self.exp, "role": self.role, "speed_k": round(self.speed_k, 3)}
 
     def gain_exp(self, n):
         if self.level >= MAX_LEVEL:
@@ -1348,8 +1309,6 @@ class Pet:
 
     # ----- 상태 전환
     def fall(self, vx=0.0, vy=0.0):
-        if self.act == "eat":                     # 먹다가 떨어지면 먹이는 사라짐
-            self.cancel_eat()
         o = self.orient()
         if o != "floor":                          # 벽/천장에서 떨어지면 똑바로 서게
             cx, cy = self.center()
@@ -1382,9 +1341,6 @@ class Pet:
             return
         if self.trick_kind:                       # 곡예 중에 떨어졌으면 취소
             self.trick_kind = None
-        if self.pending_food:                     # 먹으려고 내려온 거면 바로 먹기
-            self.start_eat()
-            return
         if self.chase:                            # 술래잡기 중이면 바로 다시 달리기
             self.act, self.act_ticks = "walk", 10**6
         else:
@@ -1432,12 +1388,10 @@ class Pet:
     # ----- 매 틱
     def update(self):
         self.t += 1
-        if self.t % 200 == 0 and self.full > 0:        # 6초마다 배가 조금씩 꺼짐
-            self.full -= 1
-        if self.t % 1800 == 0 and self.full >= 20:     # 1분마다 조금씩 자람 (배부를 때만)
+        if self.t % 1800 == 0:                         # 1분마다 조금씩 자람
             self.gain_exp(EXP["time"])
         if (self.levelup_pending and self.state == "ground"
-                and self.act not in ("eat", "trick", "trickgo", "dizzy", "battle")):
+                and self.act not in ("trick", "trickgo", "dizzy", "battle")):
             self.show_levelup()
         if self.hearts:
             self.update_hearts()
@@ -1455,6 +1409,7 @@ class Pet:
             self.set_frame("fall")
         self.place()
         self.update_note()
+        self.update_crown()
 
     def update_note(self):
         """메모를 맡았으면 손 옆에 메모지를 들고 다님 (바닥에 서 있을 때만)."""
@@ -1470,6 +1425,66 @@ class Pet:
             self.canvas.coords(self.note_item, x, y)
         else:
             self.note_item = self.canvas.create_image(x, y, image=self.app.note_img)
+
+    def update_crown(self):
+        """슈퍼 비서는 머리 위에 왕관 (바닥에 똑바로 서 있고 말풍선·팻말이 없을 때)."""
+        want = (self.role == bot.SUPER and self.orient() == "floor" and self.state != "drag"
+                and self.shown[0] in ("idle", "blink", "walk1", "walk2", "happy")
+                and not self.bubble and not self.sign_items)
+        if not want:
+            if self.crown_item:
+                self.canvas.delete(self.crown_item)
+                self.crown_item = None
+            return
+        y = self.ch - self.sh + 5
+        if self.crown_item:
+            self.canvas.coords(self.crown_item, self.cw / 2, y)
+        else:
+            self.crown_item = self.canvas.create_image(self.cw / 2, y, anchor="s", image=self.app.crown_img)
+
+    # ----- 불려 가기 (슈퍼 비서가 부름)
+    def come_to(self, target, text=None):
+        """target 옆으로 달려감. text 가 있으면 말풍선으로 대답."""
+        if target is None or target is self:
+            return
+        if self.battle:
+            self.battle.cancel()
+        if self.chase:
+            self.chase.end_chase()
+            self.end_chase()
+        self.ball = None
+        if self.act == "sleep":
+            self.away_sleep = False
+            self.clear_bubble()
+        self.say(text if text else "부르셨어요?", 120 if text else 60)
+        if self.state == "drag":
+            return
+        self.called, self.call_ticks = target, 500
+        if self.state == "ground":
+            self.trick_kind = None
+            self.shown = ("", "", "")
+            self.act, self.act_ticks = "walk", 10**6
+            if self.orient() != "floor":              # 벽·천장이면 내려와서
+                self.fall()
+
+    def call_update(self):
+        t = self.called
+        self.call_ticks -= 1
+        if t not in self.app.pets or self.call_ticks <= 0:
+            self.called = None
+            self.act, self.act_ticks = "idle", 40
+            return
+        if self.orient() != "floor":
+            return self.fall()
+        dx = t.x - self.x
+        if abs(dx) < (self.sw + t.sw) / 2 + 12:         # 도착
+            self.called = None
+            self.dir = 1 if dx > 0 else -1
+            self.act, self.act_ticks = "idle", 60
+            return
+        self.dir = 1 if dx > 0 else -1
+        self.act, self.act_ticks = "walk", 10**6
+        self.climber, self.brave = False, True           # 벽을 타지 않고, 창 끝에선 뛰어내림
 
     def update_air(self):
         self.vy = min(self.vy + GRAVITY, 24)
@@ -1574,6 +1589,10 @@ class Pet:
             self.chase_update()
             if self.state != "ground":
                 return
+        elif self.called:
+            self.call_update()
+            if self.state != "ground":
+                return
         elif self.ball:
             self.ball_update()
 
@@ -1622,15 +1641,13 @@ class Pet:
             if not self.start_sig():
                 self.act, self.act_ticks = "idle", 30
         elif self.act == "sleep":
-            self.set_frame("sleep")
+            self.set_frame("sleep",)
         elif self.act == "jump":
             self.act = "idle"
             self.set_frame("idle")
             self.jump()
         elif self.act == "happy":
             self.set_frame("happy")
-        elif self.act == "eat":
-            self.update_eat()
         elif self.act == "trick" and kind in ("floor", "win") and self.trick_kind:
             self.ground_trick(left_edge, right_edge)
         elif self.act == "trick":                         # 곡예가 끊겼으면 정리
@@ -1651,8 +1668,6 @@ class Pet:
             self.ambient_fx("idle")
             if self.app.quiet():                          # 집중 중엔 혼잣말 안 함
                 pass
-            elif self.full < 25 and random.random() < 0.004:
-                self.say(random.choice(["배고파...", "꼬르륵~", "밥 줘~", "클릭해서 간식 줘!"]))
             elif is_night() and random.random() < 0.002:
                 self.say(random.choice(["늦었어요, 이제 자요~", "하암~ 졸려", "밤이 깊었네..."]))
             elif random.random() < 0.002:
@@ -1756,7 +1771,7 @@ class Pet:
 
     def start_trick(self, kind=None):
         if (self.state != "ground" or self.orient() != "floor" or self.chase
-                or self.act in ("eat", "sleep", "trick", "dizzy", "battle") or self.battle):
+                or self.act in ("sleep", "trick", "dizzy", "battle") or self.battle):
             return False
         kind = kind or random.choice(["flip", "flip", "backflip", "double",
                                       "spin", "handstand", "cartwheel"])
@@ -1841,7 +1856,7 @@ class Pet:
 
     def start_sig(self):
         if (self.state != "ground" or self.orient() != "floor" or self.chase or self.battle
-                or self.act in ("eat", "sleep", "trick", "dizzy", "battle", "sig")):
+                or self.act in ("sleep", "trick", "dizzy", "battle", "sig")):
             return False
         self.act, self.act_ticks, self.sig_t = "sig", 10**6, 0
         if not self.bubble and random.random() < 0.6:
@@ -2036,70 +2051,6 @@ class Pet:
             self.canvas.delete(p[0])
         self.fx = []
 
-    # ----- 먹이
-    def feed(self):
-        if self.state != "ground" or self.act == "eat":
-            return
-        if self.chase:                                  # 간식 앞에선 술래잡기 중단
-            self.chase.end_chase(random.choice(["나도 줘~", "치사해!"]))
-            self.end_chase()
-        if self.full >= 90:
-            self.say(random.choice(["배불러~ 더는 못 먹어", "이미 배불러!", "나중에 먹을래~"]), 60)
-            self.act, self.act_ticks = "idle", 40
-            return
-        if self.orient() != "floor":                    # 벽/천장이면 내려와서 먹기
-            self.pending_food = True
-            self.say("내려가서 먹을게!", 40)
-            self.fall()
-            return
-        self.start_eat()
-
-    def start_eat(self):
-        self.pending_food = False
-        self.clear_food()
-        if self.act == "sleep":
-            self.clear_bubble()
-        self.act, self.act_ticks, self.eat_t = "eat", 10**6, 0
-        side = self.dir                                 # 바라보는 쪽에 먹이를 떨어뜨림
-        self.bite = "r" if side < 0 else "l"            # 펫과 가까운 쪽부터 베어 먹음
-        self.stage = 0
-        img = self.food_imgs[(0, self.bite)]
-        self.food_x = self.cw / 2 + side * (self.sw / 2 + img.width() / 2 + 2)
-        self.food_item = self.canvas.create_image(self.food_x, self.ch - 70, anchor="s", image=img)
-        self.say(self.food_msg, 30)
-
-    def update_eat(self):
-        self.eat_t += 1
-        t = self.eat_t
-        if t <= 12:                                     # 먹이가 톡 떨어짐
-            self.canvas.coords(self.food_item, self.food_x, self.ch - 70 + 70 * t / 12)
-            self.set_frame("fall")
-        elif t <= 84:                                   # 냠냠 3번
-            stage = min(2, (t - 13) // 24)
-            if stage != self.stage:
-                self.stage = stage
-                self.canvas.itemconfigure(self.food_item, image=self.food_imgs[(stage, self.bite)])
-            if t == 13:
-                self.say("냠냠", 70)
-            self.set_frame("happy" if (t // 5) % 2 else "blink")
-        else:                                           # 다 먹음
-            self.clear_food()
-            self.full = min(100, self.full + 35)
-            self.gain_exp(EXP["eat"])
-            self.say(random.choice(["맛있다!", "잘 먹었습니다~", "행복해~", self.hello]), 60)
-            self.add_hearts()
-            self.act, self.act_ticks = "happy", 40
-
-    def clear_food(self):
-        if self.food_item:
-            self.canvas.delete(self.food_item)
-            self.food_item = None
-
-    def cancel_eat(self):
-        self.clear_food()
-        if self.act == "eat":
-            self.act, self.act_ticks = "idle", 30
-
     def add_hearts(self):
         half = min(self.cw / 2 - 10, self.bubble_w / 2 + 12) if self.bubble else 40
         for dx, delay in ((-half, 0), (half, 8), (-half + 8, 16)):   # 말풍선 양옆으로
@@ -2121,10 +2072,6 @@ class Pet:
             if h[1] <= delay:
                 self.canvas.delete(item)
                 self.hearts.remove(h)
-
-    def hunger_bar(self):
-        n = round(self.full / 20)
-        return "■" * n + "□" * (5 - n)
 
     # ----- 공놀이
     def start_ball(self, ball):
@@ -2148,7 +2095,7 @@ class Pet:
             return self.stop_ball()
         if self.act in ("idle", "jump"):        # 잠깐 멈췄으면 다시 공 쫓기
             self.act, self.act_ticks = "walk", 10**6
-        elif self.act != "walk":                # 먹기·곡예·잠 등 다른 일을 시작했으면 그만
+        elif self.act != "walk":                # 곡예·잠 등 다른 일을 시작했으면 그만
             if self.act != "happy":
                 self.ball = None
             return
@@ -2178,7 +2125,7 @@ class Pet:
             return self.speed * 1.3
         if self.ball:
             return self.speed * 1.7
-        return self.speed * (0.7 if self.full < 20 else 1.0)   # 배고프면 힘없이 걸음
+        return self.speed * (1.8 if self.called else 1.0)      # 불려 가는 중이면 서둘러
 
     def start_chase(self, other, role, game):
         self.chase, self.chase_role, self.game = other, role, game
@@ -2238,13 +2185,13 @@ class Pet:
         if self.greet_cool > 0:
             self.greet_cool -= 1
             return
-        busy = ("sleep", "eat", "trick", "trickgo", "dizzy", "battle")
-        if self.act in busy or self.chase or self.ball or self.app.quiet():
+        busy = ("sleep", "trick", "trickgo", "dizzy", "battle")
+        if self.act in busy or self.chase or self.ball or self.called or self.app.quiet():
             return
         sc = self.center()
         for o in self.app.pets:
             if (o is self or o.state != "ground" or o.ground != self.ground
-                    or o.act in busy or o.chase or o.ball):
+                    or o.act in busy or o.chase or o.ball or o.called):
                 continue
             oc = o.center()
             if abs(oc[0] - sc[0]) + abs(oc[1] - sc[1]) < self.sw * 0.9:
@@ -2279,12 +2226,9 @@ class Pet:
             return
         if not self.moved:
             self.moved = True
-            self.pending_food = False
-            self.ball = None
+            self.ball = self.called = None
             if self.battle:                               # 싸우다 들어 올리면 전투 중단
                 self.battle.cancel("앗, 어디 가!")
-            if self.act == "eat":
-                self.cancel_eat()
             if self.trick_kind or self.trick_air or self.act in ("trick", "dizzy"):
                 self.trick_kind = self.trick_air = None
                 self.act = "idle"
@@ -2315,25 +2259,24 @@ class Pet:
             self.sticky = random.random() < 0.8     # 벽에 던지면 대부분 달라붙음
             return
         self.state = self.prev_state
-        if self.state != "ground":
-            return
         if self.act == "sleep":
+            self.away_sleep = False
+            self.act, self.act_ticks = "idle", 60
             self.say("깜짝이야!", 50)
-            self.act, self.act_ticks = "idle", 40
-            self.jump()
-        elif self.act == "eat":
-            self.say("먹는 중이야~", 30)
-        elif self.battle:
-            self.say("지금 싸우는 중!", 30)
-        else:
-            self.feed()                                 # 클릭 = 먹이 주기
+        self.app.open_chat(self)                        # 클릭 = 대화 창
 
     def on_menu(self, e):
         m = tk.Menu(self.win, tearoff=0)
         m.add_command(label=self.status_text(), state="disabled")
-        m.add_command(label=f"배부름 {self.hunger_bar()} {self.full}%", state="disabled")
+        m.add_command(label=f"맡은 일: {self.app.role_label(self)}", state="disabled")
         m.add_separator()
-        m.add_command(label="먹이 주기", command=self.feed)
+        m.add_command(label="대화하기", command=lambda: self.app.open_chat(self))
+        roles = tk.Menu(m, tearoff=0)
+        for r in (bot.SUPER, *bot.ROLES):
+            mark = "✓ " if self.role == r else "    "
+            roles.add_command(label=mark + self.app.role_name(r),
+                              command=lambda r=r: self.app.give_role(self, r))
+        m.add_cascade(label="맡은 일 바꾸기", menu=roles)
         m.add_command(label="점프!", command=self.jump)
         m.add_command(label="곡예 보여줘!", command=self.show_off)
         m.add_command(label="특기 보여줘!", command=self.show_sig)
@@ -2839,7 +2782,8 @@ class App:
         self.root = tk.Tk()
         self.root.withdraw()
         self.font = tkfont.Font(family="Malgun Gothic", size=-13, weight="bold")
-        self.heart_img = grid_image(HEART, FOOD_PAL, 3)
+        self.crown_img = grid_image(CROWN, CROWN_PAL, 3)
+        self.heart_img = grid_image(HEART, HEART_PAL, 3)
         self.star_imgs = (grid_image(STAR, STAR_PAL, 3), grid_image(STAR, STAR_PAL, 5))
         self.note_img = grid_image(NOTE, NOTE_PAL, 3)
         self.fx_imgs = build_fx_images()          # 캐릭터별 특기·걸음 효과
@@ -2872,6 +2816,7 @@ class App:
         self.stats = prod.Stats()
         self.todos = prod.TodoList()
         self.pomo_task = None              # 지금 집중 중인 할 일 id
+        self.chats = {}                    # 펫 -> 대화 창
         self.ui_windows = {}               # 열린 보조 창 (종류별 하나)
         self.health = {k: 0 for k in HEALTH}   # 자리에 있던 초 (종류별)
         self.last_distract = {}            # 딴짓 단어별 마지막 경고 시각
@@ -2956,8 +2901,7 @@ class App:
             pystray.MenuItem(lambda i: f"캐릭터 그룹: {self.group_name()}", pystray.Menu(*groups),
                              visible=len(CHAR_GROUPS) > 1),
             pystray.MenuItem("친구 추가", pystray.Menu(friends)),
-            pystray.MenuItem("모두 먹이 주기", act(lambda: [p.feed() for p in self.pets
-                                                         if p.act != "sleep"])),
+            pystray.MenuItem("슈퍼 비서와 대화...", act(self.open_super_chat)),
             pystray.MenuItem("술래잡기 시작", act(lambda: self.start_chase())),
             pystray.MenuItem("모두 곡예!", act(lambda: [p.start_trick() for p in self.pets])),
             pystray.MenuItem("모두 특기 자랑!", act(lambda: [p.start_sig() for p in self.pets])),
@@ -3147,7 +3091,7 @@ class App:
                 if p.chase:
                     p.chase.end_chase()
                     p.end_chase()
-                if p.state == "ground" and p.act not in ("eat", "trick", "dizzy"):
+                if p.state == "ground" and p.act not in ("trick", "dizzy"):
                     p.ball = None
                     p.act, p.act_ticks, p.away_sleep = "sleep", 10**6, True
                     p.say("Zzz...", 10**6)
@@ -3175,7 +3119,7 @@ class App:
 
     def break_reminder(self, minutes):
         shown = [p for p in self.pets if not p.auto_hidden and p.state == "ground"
-                 and p.act not in ("eat", "sleep")]
+                 and p.act not in ("sleep",)]
         if not shown:
             shown = [p for p in self.pets if not p.auto_hidden]
         random.shuffle(shown)
@@ -3397,7 +3341,7 @@ class App:
                     h.say((f"'{task}' 집중 끝! " if task else "집중 끝! ") + f"{mins}분 쉬어요~", 160)
                     h.gain_exp(10)
                 others = [p for p in self.pets if p is not h and not p.auto_hidden
-                          and p.state == "ground" and p.act not in ("sleep", "eat", "trick")]
+                          and p.state == "ground" and p.act not in ("sleep", "trick")]
                 for p in random.sample(others, min(3, len(others))):
                     p.act, p.act_ticks = "happy", 60
                     p.say(random.choice(["수고했어요!", "잘했어요!", "최고야!", "짝짝짝!"]), 70)
@@ -3528,7 +3472,7 @@ class App:
         streak = self.stats.streak(goal, self.settings["workday_weekdays"])
         for i, p in enumerate(p for p in self.pets if not p.auto_hidden):
             p.gain_exp(20)
-            if p.state == "ground" and p.act not in ("sleep", "eat"):
+            if p.state == "ground" and p.act not in ("sleep",):
                 self.root.after(1500 + i * 300, lambda p=p: p.start_trick(random.choice(["double", "flip"])))
             p.say("오늘 목표 달성!" if i == 0 else random.choice(["대단해요!", "최고!", "짝짝짝!"]), 120)
         self.notify(f"오늘 뽀모도로 목표 {goal}개 달성! 연속 {streak}일째예요. (친구들 경험치 +20)",
@@ -3698,7 +3642,7 @@ class App:
                 p.say(f"'{it['text'][:16]}' 완료! 최고!", 110)
                 p.gain_exp(15)
             fans = [o for o in self.pets if o is not p and not o.auto_hidden
-                    and o.state == "ground" and o.act not in ("sleep", "eat")]
+                    and o.state == "ground" and o.act not in ("sleep",)]
             for o in random.sample(fans, min(2, len(fans))):
                 o.act, o.act_ticks = "happy", 50
                 o.say(random.choice(["짝짝짝!", "잘했어요!", "멋져요!"]), 60)
@@ -4055,7 +3999,7 @@ class App:
         text = self.say_summary(closing=True)
         for p in self.pets:
             if p is not self.pomo_holder and not p.auto_hidden and p.state == "ground" \
-                    and p.act not in ("sleep", "eat"):
+                    and p.act not in ("sleep",):
                 p.start_trick(random.choice(["spin", "flip"]))
         self.notify(f"퇴근 시간이에요. 오늘도 수고했어요!\n{text}", "데스크톱 펫 - 퇴근")
         if self.settings["evening_review"]:              # 4. 오늘 한 줄 회고
@@ -4324,7 +4268,7 @@ class App:
                 p.start_trick("spin")
             p.say(bubble, 330)
             others = [o for o in self.pets if o is not p and not o.auto_hidden
-                      and o.state == "ground" and o.act not in ("sleep", "eat")]
+                      and o.state == "ground" and o.act not in ("sleep",)]
             for o in random.sample(others, min(2, len(others))) if not pre else []:
                 o.say(random.choice(["알림이에요!", "잊지 마요~", "시간 됐어요!"]), 90)
         self.notify(r["text"], title)
@@ -4356,7 +4300,7 @@ class App:
             return False
         for p in (a, b):
             if (p.battle or p.chase or p.ball or p.state != "ground" or p.orient() != "floor"
-                    or p.auto_hidden or p.act in ("eat", "sleep", "trick", "trickgo", "dizzy")
+                    or p.auto_hidden or p.act in ("sleep", "trick", "trickgo", "dizzy")
                     or p.trick_air or (p.battle_cool > 0 and not forced)):
                 return False
         return a.ground == b.ground
@@ -4388,13 +4332,13 @@ class App:
     def start_chase(self, it=None):
         """술래잡기 시작. it을 안 주면 아무나 골라 가장 가까운 친구를 쫓게 함."""
         free = [p for p in self.pets if p.state == "ground" and not p.chase and not p.ball
-                and not p.auto_hidden and p.act not in ("eat", "trick", "dizzy", "sleep")
+                and not p.auto_hidden and p.act not in ("trick", "dizzy", "sleep")
                 and not p.trick_air]
         if it is None:
             if len(free) < 2:
                 return False
             it = random.choice(free)
-        elif it.chase or it.state != "ground" or it.act == "eat":
+        elif it.chase or it.state != "ground":
             return False
         others = [p for p in free if p is not it]
         if not others:
@@ -4432,11 +4376,134 @@ class App:
         if self.pomo_holder is pet:
             pet.clear_sign()
             self.pomo_holder = None
+        w = self.chats.pop(pet, None)
+        if w:
+            w.close()
         pet.win.destroy()
         if pet in self.pets:
             self.pets.remove(pet)
         self.resting.insert(0, pet.to_dict())
         del self.resting[MAX_RESTING:]
+
+    # ----- 대화 (chatbot.py) / 맡은 일
+    def role_name(self, role):
+        return "슈퍼 비서" if role == bot.SUPER else bot.ROLES[role][0] + " 담당"
+
+    def role_label(self, pet):
+        return self.role_name(pet.role) if pet.role else "아직 없음"
+
+    def super_pet(self):
+        return next((p for p in self.pets if p.role == bot.SUPER), None)
+
+    def role_pet(self, role):
+        return next((p for p in self.pets if p.role == role), None)
+
+    def assign_roles(self, force=False):
+        """화면의 펫에게 맡길 일을 나눔: 슈퍼 비서는 꼭 하나, 나머지는 겹치지 않게 하나씩 (다 찼으면 겹침)."""
+        if not self.pets or (getattr(self, "restoring", False) and not force):
+            return
+        supers = [p for p in self.pets if p.role == bot.SUPER]
+        if supers:                                # 여럿이면 원래 슈퍼 비서였던 쪽
+            boss = next((p for p in supers if not p.auto_super), supers[0])
+        else:
+            boss = self.pets[0]
+            boss.role, boss.auto_super = bot.SUPER, True
+        used = {}
+        waiting = []
+        for p in self.pets:
+            if p is boss:
+                continue
+            if p.role in bot.ROLES and p.role not in used:
+                used[p.role] = 1
+            else:
+                waiting.append(p)
+        for p in waiting:
+            role = min(bot.ROLES, key=lambda r: used.get(r, 0))
+            p.role, p.auto_super = role, False
+            used[role] = used.get(role, 0) + 1
+        for w in self.chats.values():
+            w.refresh()
+
+    def give_role(self, pet, role):
+        """맡은 일 바꾸기: 그 일을 하던 친구와 서로 바꿈."""
+        if pet not in self.pets or pet.role == role:
+            return
+        other = self.role_pet(role)
+        if other:
+            other.role = pet.role
+            other.auto_super = False
+        pet.role, pet.auto_super = role, False
+        self.assign_roles()
+        pet.say(f"이제 {self.role_label(pet)}이에요!", 70)
+        self.save()
+
+    def summon(self, species=None, role=None):
+        """화면에 없는 친구를 데려옴 (캐릭터 수가 하나 늘어남). 못 데려오면 None."""
+        if len(self.pets) >= 20:
+            return None
+        ok = set(self.char_list())
+        i = next((i for i, d in enumerate(self.resting) if d["species"] in ok
+                  and (d["species"] == species if species else d.get("role") == role)), None)
+        saved = self.resting.pop(i) if i is not None else None
+        if not saved and not species:
+            species = self.new_species()
+        self.add_pet(species, saved)
+        p = self.pets[-1]
+        if role and p.role != role:
+            p.role, p.auto_super = role, False
+            self.assign_roles()
+        self.save()
+        return p
+
+    def work_area(self, x, y):
+        return monitor_info(x, y)[1]
+
+    def open_chat(self, pet):
+        if pet not in self.pets:
+            return
+        if pet.role is None:
+            self.assign_roles(force=True)
+        w = self.chats.get(pet)
+        if w and w.alive():
+            w.show()
+            w.entry.focus_set()
+            return
+        for p, old in list(self.chats.items()):         # 닫힌 창 정리
+            if not old.alive():
+                del self.chats[p]
+        self.chats[pet] = bot.ChatWindow(self, pet)
+
+    def open_super_chat(self):
+        if not self.pets:
+            self.notify("화면에 친구가 없어요. '친구 추가'로 먼저 불러 주세요.")
+            return
+        if not self.visible:
+            self.set_visible(True)
+        self.assign_roles(force=True)
+        self.open_chat(self.super_pet())
+
+    def chat_send(self, pet, text):
+        if pet not in self.pets:
+            return
+        pet.chat_log.append((None, text))
+        try:
+            answers = pet.brain.handle(text, pet.role, pet)
+        except Exception:
+            traceback.print_exc()
+            answers = [(None, "앗, 처리하다가 문제가 생겼어요. 다르게 말해 주세요.")]
+        for who, answer in answers:
+            pet.chat_log.append(((who or pet).species, answer))
+        del pet.chat_log[:-200]
+        if pet in self.pets:
+            if answers:
+                first = answers[0][1].split("\n")[0]
+                pet.say(first if len(first) <= 40 else first[:39] + "…", 90)
+            if time.time() - pet.chat_exp_at >= 60:      # 대화하면 조금 자람 (1분에 한 번)
+                pet.chat_exp_at = time.time()
+                pet.gain_exp(EXP["chat"])
+            w = self.chats.get(pet)
+            if w:
+                w.refresh()
 
     # ----- 캐릭터 그룹
     def char_list(self):
@@ -4472,6 +4539,7 @@ class App:
                 self.retire(p)
         if not self.visible:
             self.set_visible(True)
+        self.assign_roles()
         self.adjust_pet_count()
         try:
             self.tray.icon = tray_icon_image(names=self.char_list())
@@ -4498,6 +4566,7 @@ class App:
             p = self.pets[-1]
             p.say("잠깐 쉬러 갈게~", 30)
             self.retire(p)
+        self.assign_roles()
         for i in range(n - len(self.pets)):     # 하나씩 시간차로 등장 (나올 때 다시 확인)
             self.root.after(i * 400, self.fill_one)
         self.save()
@@ -4515,7 +4584,7 @@ class App:
 
     # ----- 저장 / 불러오기
     def clean_pet(self, d):
-        """저장된 친구 하나 검사. 예전 도트 동물은 새 그림 캐릭터로 (레벨·경험치·배부름은 그대로)."""
+        """저장된 친구 하나 검사. 예전 도트 동물은 새 그림 캐릭터로 (레벨·경험치는 그대로)."""
         if isinstance(d, dict) and IMAGE_CHARS and d.get("species") in OLD_TO_NEW \
                 and OLD_TO_NEW[d["species"]] in SPECIES:
             d = dict(d, species=OLD_TO_NEW[d["species"]], coat={})
@@ -4541,6 +4610,7 @@ class App:
 
     def done_restoring(self):
         self.restoring = False
+        self.assign_roles()
         self.save()
 
     def save(self):
@@ -4675,7 +4745,7 @@ class App:
         self.root.after(TICK, self.loop)
 
     def change_char(self, pet, name):
-        """친구의 캐릭터만 바꿈 (레벨·경험치·배부름·위치는 그대로)."""
+        """친구의 캐릭터만 바꿈 (레벨·경험치·위치는 그대로)."""
         if pet not in self.pets or name not in SPECIES:
             return
         if pet.battle:
@@ -4689,6 +4759,14 @@ class App:
         new.x, new.y, new.ground, new.state, new.ground_left = x, y, ground, state, grnd_left
         new.act, new.act_ticks = "happy", 50
         self.pets[i] = new
+        new.auto_super, new.chat_log, new.brain = pet.auto_super, pet.chat_log, pet.brain
+        chat = self.chats.pop(pet, None)               # 열린 대화는 그대로 이어감
+        if chat:
+            chat.pet, self.chats[new] = new, chat
+            chat.refresh()
+        for p in self.pets:
+            if p.called is pet:
+                p.called = new
         if holder:
             self.pomo_holder = new
         new.place()
@@ -4702,6 +4780,7 @@ class App:
             self.set_visible(True)
         if len(self.pets) < 20:
             self.pets.append(Pet(self, species, saved))
+            self.assign_roles()
             if count:
                 self.settings["pet_count"] = len(self.pets)
                 self.save_settings()
@@ -4710,6 +4789,7 @@ class App:
 
     def remove_pet(self, pet):          # 쉬는 친구로 보관, 캐릭터 수도 하나 줄임
         self.retire(pet)
+        self.assign_roles()
         self.settings["pet_count"] = len(self.pets)
         self.save_settings()
         self.save()
