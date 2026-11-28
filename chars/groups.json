@@ -1,4 +1,10 @@
 [
  {"id": "chiikawa", "name": "치이카와 친구들", "dir": ""},
- {"id": "dino", "name": "공룡 친구들", "dir": "dino"}
+ {"id": "dino", "name": "공룡 친구들", "dir": "dino"},
+ {"id": "cars", "name": "자동차 친구들", "dir": "cars"},
+ {"id": "robots", "name": "로봇 친구들", "dir": "robots"},
+ {"id": "stationery", "name": "문구 친구들", "dir": "stationery"},
+ {"id": "space", "name": "우주 친구들", "dir": "space"},
+ {"id": "garden", "name": "정원 친구들", "dir": "garden"},
+ {"id": "dessert", "name": "디저트 친구들", "dir": "dessert"}
 ]

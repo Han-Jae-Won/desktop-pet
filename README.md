@@ -23,6 +23,7 @@ python build.py          # -> dist\DesktopPets.exe
 | `extras.py` | 타임박싱, 습관, 회의 메모, 출근 세트, 빠른 실행, 클립보드, 다운로드 정리 |
 | `chars/` | 1번 그룹 캐릭터 그림 (`tools/slice_chars.py` 로 한 장짜리 이미지에서 잘라 냄), `groups.json` 그룹 목록 |
 | `chars/dino/` | 2번 그룹 '공룡 친구들' 7종 (`tools/make_dinos.py` 로 그림) |
+| `chars/cars/` … `chars/dessert/` | 3~8번 그룹 자동차·로봇·문구·우주·정원·디저트 친구들 각 16종 (`tools/slice_photo.py` 로 `tools/sources/` 사진에서 오려 냄, `pip install rembg` 필요) |
 | `ad/` | 인스타 릴스 광고 영상·커버·음악 만들기 (`make_ad.py`, `make_cover.py`, `music.py`) |
 
 ## 캐릭터 그룹

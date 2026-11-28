@@ -4103,13 +4103,20 @@ class App:
             p = self.pets[-1]
             p.say("잠깐 쉬러 갈게~", 30)
             self.retire(p)
-        for i in range(n - len(self.pets)):
-            d = self.take_resting()
-            if d is not None:
-                self.root.after(i * 400, lambda d=d: self.add_pet(saved=d, count=False))
-            else:
-                self.root.after(i * 400, lambda: self.add_pet(self.new_species(), count=False))
+        for i in range(n - len(self.pets)):     # 하나씩 시간차로 등장 (나올 때 다시 확인)
+            self.root.after(i * 400, self.fill_one)
         self.save()
+
+    def fill_one(self):
+        """캐릭터 수가 모자라면 한 명 데려옴: 지금 그룹의 쉬던 친구 -> 없으면 새 캐릭터.
+        (그 사이 그룹이나 수가 바뀌었어도 지금 설정 기준으로)"""
+        if len(self.pets) >= self.settings["pet_count"]:
+            return
+        d = self.take_resting()
+        if d is not None:
+            self.add_pet(saved=d, count=False)
+        else:
+            self.add_pet(self.new_species(), count=False)
 
     # ----- 저장 / 불러오기
     def clean_pet(self, d):
