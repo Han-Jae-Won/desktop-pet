@@ -1255,13 +1255,13 @@ class MemoInput(Window):
         body.pack()
         self.text = tk.Text(body, font=FONT, width=40, height=4, wrap="word")
         self.text.pack()
-        tk.Label(body, text="Enter 저장 · Shift+Enter 줄바꿈 · Esc 닫기", font=SMALL,
+        tk.Label(body, text="Enter 줄바꿈 · Shift+Enter 저장 · Esc 닫기", font=SMALL,
                  fg="#777777").pack(anchor="w", pady=(4, 0))
         self.text.bind("<Return>", self.on_enter)
         self.text.focus_set()
 
     def on_enter(self, e):
-        if e.state & 0x1:                    # Shift+Enter = 줄바꿈
+        if not e.state & 0x1:                # Enter = 줄바꿈, Shift+Enter = 저장
             return None
         text = self.text.get("1.0", "end").strip()
         if text:
@@ -1287,7 +1287,7 @@ class MemoEditWindow(Window):
         body.pack(fill="both", expand=True)
         bar = tk.Frame(body)                     # 창을 줄여도 버튼이 남게 먼저 배치
         bar.pack(side="bottom", fill="x", pady=(8, 0))
-        tk.Label(bar, text="Enter 저장 · Shift+Enter 줄바꿈 · Esc 닫기", font=SMALL,
+        tk.Label(bar, text="Enter 줄바꿈 · Shift+Enter 저장 · Esc 닫기", font=SMALL,
                  fg="#777777").pack(side="left")
         tk.Button(bar, text="취소", font=FONT, width=6, command=self.close).pack(side="right")
         tk.Button(bar, text="저장", font=FONT, width=6, command=self.save).pack(side="right", padx=6)
@@ -1307,7 +1307,7 @@ class MemoEditWindow(Window):
         return self.text.get("1.0", "end").strip()
 
     def on_enter(self, e):
-        if e.state & 0x1:                        # Shift+Enter = 줄바꿈
+        if not e.state & 0x1:                    # Enter = 줄바꿈, Shift+Enter = 저장
             return None
         self.save()
         return "break"
