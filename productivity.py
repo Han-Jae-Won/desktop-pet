@@ -518,6 +518,7 @@ def sound_file(kind, rate=22050, seconds=12):
 # ---------------------------------------------------------------- 메모·일지 --
 class MemoStore:
     """[{text, created}] 빠른 메모."""
+    MAX_LEN = 2000
 
     def __init__(self):
         data = load_json(MEMOS_FILE, [])
@@ -528,8 +529,26 @@ class MemoStore:
         save_json(MEMOS_FILE, self.items)
 
     def add(self, text):
-        self.items.insert(0, {"text": text.strip()[:2000], "created": time.time()})
+        self.items.insert(0, {"text": text.strip()[:self.MAX_LEN], "created": time.time()})
         self.save()
+
+    def index(self, memo):
+        """메모의 지금 위치 (지워졌으면 -1). 내용이 같은 메모와 헷갈리지 않게 같은 객체인지로 찾음."""
+        return next((i for i, m in enumerate(self.items) if m is memo), -1)
+
+    def update(self, memo, text):
+        """내용만 바꿈 (적은 시각·순서는 그대로). 이미 지워진 메모면 False."""
+        if self.index(memo) < 0:
+            return False
+        memo["text"] = text.strip()[:self.MAX_LEN]
+        self.save()
+        return True
+
+    def search(self, query):
+        """[(위치, 메모)] 띄어쓰기로 나눈 낱말이 모두 들어 있는 메모 (대소문자 무시, 빈 검색어면 전부)."""
+        words = query.casefold().split()
+        return [(i, m) for i, m in enumerate(self.items)
+                if all(w in m["text"].casefold() for w in words)]
 
     def delete(self, i):
         if 0 <= i < len(self.items):
@@ -1251,48 +1270,223 @@ class MemoInput(Window):
         return "break"
 
 
-class MemoListWindow(Window):
-    title = "메모 목록"
+class MemoEditWindow(Window):
+    """메모 목록에서 메모를 클릭하면 열리는 수정 창 (메모마다 하나)."""
+    title = "메모 수정"
+
+    def __init__(self, app, memo):
+        self.memo = memo
+        self.original = memo["text"]
+        super().__init__(app)
+        self.text.focus_set()
 
     def build(self):
         w = self.win
-        w.minsize(420, 260)
+        w.minsize(360, 200)
+        body = tk.Frame(w, padx=12, pady=10)
+        body.pack(fill="both", expand=True)
+        bar = tk.Frame(body)                     # 창을 줄여도 버튼이 남게 먼저 배치
+        bar.pack(side="bottom", fill="x", pady=(8, 0))
+        tk.Label(bar, text="Enter 저장 · Shift+Enter 줄바꿈 · Esc 닫기", font=SMALL,
+                 fg="#777777").pack(side="left")
+        tk.Button(bar, text="취소", font=FONT, width=6, command=self.close).pack(side="right")
+        tk.Button(bar, text="저장", font=FONT, width=6, command=self.save).pack(side="right", padx=6)
+        sb = tk.Scrollbar(body, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.text = tk.Text(body, font=FONT, width=46, height=9, wrap="word", undo=True,
+                            yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.text.yview)
+        self.text.insert("1.0", self.original)
+        self.text.edit_reset()                   # Ctrl+Z 로 처음 내용까지 지워지지 않게
+        self.text.mark_set("insert", "end-1c")
+        self.text.see("insert")
+        self.text.bind("<Return>", self.on_enter)
+
+    def content(self):
+        return self.text.get("1.0", "end").strip()
+
+    def on_enter(self, e):
+        if e.state & 0x1:                        # Shift+Enter = 줄바꿈
+            return None
+        self.save()
+        return "break"
+
+    def save(self):
+        from tkinter import messagebox
+        text, store = self.content(), self.app.memos
+        if len(text) > store.MAX_LEN:
+            messagebox.showinfo("메모 수정", f"메모는 {store.MAX_LEN}자까지 적을 수 있어요. "
+                                f"(지금 {len(text)}자)", parent=self.win)
+            return
+        if not text:
+            if messagebox.askyesno("메모 수정", "내용이 비었어요. 이 메모를 지울까요?", parent=self.win):
+                self.destroy()
+                i = store.index(self.memo)
+                if i >= 0:
+                    self.app.memo_delete(i)
+            return
+        if store.index(self.memo) < 0:           # 수정하는 동안 지워진 메모
+            again = messagebox.askyesno("메모 수정", "수정하는 동안 지워진 메모예요. 새 메모로 저장할까요?",
+                                        parent=self.win)
+            self.destroy()
+            if again:
+                self.app.memo_add(text)
+            return
+        self.destroy()
+        if text != self.original.strip():
+            self.app.memo_update(self.memo, text)
+
+    def close(self):
+        """저장하지 않은 내용이 있으면 물어보고 닫음."""
+        from tkinter import messagebox
+        if self.alive() and self.content() != self.original.strip() and not messagebox.askyesno(
+                "메모 수정", "고친 내용을 저장하지 않고 닫을까요?", parent=self.win):
+            return
+        self.destroy()
+
+    def destroy(self):
+        super().close()
+
+
+class MemoListWindow(Window):
+    title = "메모 목록"
+    MAX_ROWS = 200                               # 한 번에 보여 주는 수 (나머지는 검색으로)
+
+    def build(self):
+        w = self.win
+        w.minsize(460, 320)
+        self.editors = {}                        # id(메모) -> 수정 창
+        self.search_job = None
+        self.labels = []
         top = tk.Frame(w, padx=12, pady=8)
         top.pack(fill="x")
         tk.Button(top, text="새 메모 (Ctrl+Alt+M)", font=FONT,
                   command=lambda: self.app.open_window("memo")).pack(side="left")
         tk.Button(top, text="모두 지우기", font=FONT, command=self.clear_all).pack(side="right")
-        self.rows = tk.Frame(w, padx=12, pady=4)
-        self.rows.pack(fill="both", expand=True)
+        find = tk.Frame(w, padx=12)
+        find.pack(fill="x")
+        tk.Label(find, text="검색", font=FONT).pack(side="left")
+        self.query = tk.StringVar(master=w)
+        self.entry = tk.Entry(find, font=FONT, textvariable=self.query)
+        self.entry.pack(side="left", fill="x", expand=True, padx=6, ipady=2)
+        tk.Button(find, text="✕", font=SMALL, width=2, relief="flat", fg="#999999",
+                  command=self.clear_search).pack(side="left")
+        self.info = tk.Label(w, font=SMALL, fg="#777777", anchor="w", padx=12)
+        self.info.pack(fill="x", pady=(2, 0))
+        box = tk.Frame(w, padx=12, pady=6)
+        box.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(box, highlightthickness=0, width=480, height=320)
+        sb = tk.Scrollbar(box, orient="vertical", command=self.canvas.yview)
+        self.rows = tk.Frame(self.canvas)
+        self.rows.bind("<Configure>", lambda e: self.canvas.configure(
+            scrollregion=self.canvas.bbox("all")))
+        self.row_win = self.canvas.create_window((0, 0), window=self.rows, anchor="nw")
+        self.canvas.bind("<Configure>", self.on_resize)
+        self.canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        w.bind("<MouseWheel>", self.on_wheel)
+        w.bind("<Control-f>", lambda e: self.focus_search())
+        self.entry.bind("<Escape>", self.on_search_escape)
+        self.query.trace_add("write", lambda *a: self.search_later())
         self.refresh()
+        w.after_idle(self.focus_search)
+
+    # ----- 검색
+    def focus_search(self):
+        if self.alive():
+            self.entry.focus_set()
+            self.entry.select_range(0, "end")
+        return "break"
+
+    def clear_search(self):
+        self.query.set("")
+        self.entry.focus_set()
+
+    def on_search_escape(self, e):
+        if not self.query.get():
+            return None                          # 빈 칸이면 창 닫기 (창의 Esc 로 넘김)
+        self.clear_search()
+        return "break"
+
+    def search_later(self):
+        """글자를 칠 때마다 다시 그리지 않고 잠깐 멈추면 검색."""
+        if self.search_job:
+            self.win.after_cancel(self.search_job)
+        self.search_job = self.win.after(120, self.run_search)
+
+    def run_search(self):
+        self.search_job = None
+        if self.alive():
+            self.refresh()
+            self.canvas.yview_moveto(0)
+
+    # ----- 목록
+    def wrap_width(self):
+        return max(160, self.canvas.winfo_width() - 250)
+
+    def on_resize(self, e):
+        self.canvas.itemconfigure(self.row_win, width=e.width)
+        for lb in self.labels:
+            lb.configure(wraplength=self.wrap_width())
+
+    def on_wheel(self, e):
+        if self.rows.winfo_reqheight() > self.canvas.winfo_height():
+            self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
 
     def clear_all(self):
         from tkinter import messagebox
-        if self.app.memos.items and messagebox.askyesno("메모 목록", "메모를 모두 지울까요?",
-                                                       parent=self.win):
+        n = len(self.app.memos.items)
+        if n and messagebox.askyesno("메모 목록", f"메모 {n}개를 모두 지울까요?\n(검색에 안 나온 메모도 지워져요)",
+                                     parent=self.win):
             self.app.memos.clear()
             self.app.after_memo_change()
+
+    def edit(self, memo):
+        w = self.editors.get(id(memo))
+        if w and w.alive():
+            w.show()
+            w.text.focus_set()
+        else:
+            self.editors[id(memo)] = MemoEditWindow(self.app, memo)
 
     def refresh(self):
         if not self.alive():
             return
         for child in self.rows.winfo_children():
             child.destroy()
-        if not self.app.memos.items:
-            tk.Label(self.rows, text="메모가 없어요", font=FONT, fg="#888888").pack(anchor="w", pady=10)
-        for i, m in enumerate(self.app.memos.items[:30]):
+        self.labels = []
+        total, query = len(self.app.memos.items), self.query.get().strip()
+        found = self.app.memos.search(query)
+        info = f"{total}개 중 {len(found)}개 찾음" if query else f"메모 {total}개"
+        if len(found) > self.MAX_ROWS:
+            info += f" (최근 {self.MAX_ROWS}개만 표시)"
+        self.info.config(text=info + " · 메모를 클릭하면 수정할 수 있어요")
+        if not found:
+            tk.Label(self.rows, text=f"'{query}' 검색 결과가 없어요" if query else "메모가 없어요",
+                     font=FONT, fg="#888888").pack(anchor="w", pady=10)
+        for i, m in found[:self.MAX_ROWS]:
             row = tk.Frame(self.rows, pady=3)
             row.pack(fill="x")
             when = time.strftime("%m/%d %H:%M", time.localtime(m["created"]))
-            tk.Label(row, text=when, font=SMALL, fg="#999999", width=11, anchor="nw").pack(side="left")
-            tk.Label(row, text=m["text"], font=FONT, anchor="w", justify="left",
-                     wraplength=250).pack(side="left", fill="x", expand=True)
+            date = tk.Label(row, text=when, font=SMALL, fg="#999999", width=11, anchor="nw")
+            date.pack(side="left")
             tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999",
                       command=lambda i=i: self.app.memo_delete(i)).pack(side="right")
             tk.Button(row, text="복사", font=SMALL, relief="flat",
                       command=lambda t=m["text"]: self.copy(t)).pack(side="right")
             tk.Button(row, text="할 일로", font=SMALL, relief="flat", fg="#6d5ba8",
                       command=lambda i=i: self.app.memo_to_todo(i)).pack(side="right")
+            label = tk.Label(row, text=m["text"], font=FONT, anchor="w", justify="left",
+                             wraplength=self.wrap_width())
+            label.pack(side="left", fill="x", expand=True)
+            self.labels.append(label)
+            for part in (row, date, label):      # 글·날짜·빈 곳 어디를 눌러도 수정
+                part.configure(cursor="hand2")
+                part.bind("<Button-1>", lambda e, m=m: self.edit(m))
+            label.bind("<Enter>", lambda e, lb=label: lb.configure(fg="#2b6cb0"))
+            label.bind("<Leave>", lambda e, lb=label: lb.configure(fg="black"))
 
     def copy(self, text):
         self.win.clipboard_clear()

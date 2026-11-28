@@ -3544,6 +3544,10 @@ class App:
             p.say("메모했어요: " + (short if len(short) <= 20 else short[:19] + "…"), 90)
         self.after_memo_change()
 
+    def memo_update(self, memo, text):
+        if self.memos.update(memo, text):
+            self.after_memo_change()
+
     def memo_delete(self, i):
         self.memos.delete(i)
         self.after_memo_change()
