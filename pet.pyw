@@ -824,6 +824,7 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "workday_last": "",        # 마지막으로 하루 요약을 알려 준 날짜
                     "pet_count": 3,            # 화면에 나오는 캐릭터 수
                     "char_group": "",          # 고른 캐릭터 그룹 id ("" = 첫 그룹, "all" = 모두 섞기)
+                    "role_tips": True,         # 맡은 일을 풍선 도움말로 번갈아 보여 주기
                     "battle_on": True,         # 친구끼리 부딪히면 가끔 한판 승부
                     "meeting_on": True,        # 1. 카메라·마이크를 쓰면 회의 중
                     "meeting_mode": "hide",    #    hide(숨기기) / quiet(조용히만)
@@ -864,7 +865,9 @@ HEALTH = {  # 종류: (말풍선, 끝났을 때 말, 끝 말까지 초)
     "posture": ("허리 쭉! 자세 바르게 앉아요~", None, 0),
 }
 AWAY_SECONDS = 180          # 이만큼 입력이 없으면 자리 비움 -> 모두 잠
-BREAK_COUNTS_SECONDS = 300  # 이만큼 자리를 비우면 휴식한 것으로 침
+ROLE_TIP_SECONDS = 10       # 맡은 일 풍선: 이만큼마다 한 마리씩
+ROLE_TIP_TICKS = 130        # 풍선이 떠 있는 시간 (약 4초)
+BREAK_COUNTS_SECONDS = 300 # 이만큼 자리를 비우면 휴식한 것으로 침
 
 
 def season_now(mode):
@@ -1031,6 +1034,7 @@ class Pet:
         self.chat_exp_at = 0.0                 # 대화로 경험치를 받은 시각
         self.called, self.call_ticks = None, 0     # 불려 가는 중: 누구에게
         self.crown_item = None
+        self.tip_at, self.tip_n = 0.0, 0       # 맡은 일 풍선: 마지막으로 말한 시각, 말한 횟수
         self.hearts = []                       # [(캔버스 아이템, 남은 틱)]
         self.gait, self.move, self.fx_kind = sp.get("anim", DEFAULT_ANIM)
         self.fx = []                           # 효과 조각 [아이템, x, y, vx, vy, 남은 틱, 중력, 흔들림, 깜빡임]
@@ -2966,6 +2970,8 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("설정", pystray.Menu(
                 pystray.MenuItem("생산성 설정...", act(lambda: self.open_window("settings"))),
+                pystray.MenuItem("맡은 일 풍선 도움말", act(lambda: self.toggle("role_tips")),
+                                 checked=lambda i: self.settings["role_tips"]),
                 pystray.MenuItem("친구끼리 부딪히면 싸우기", act(lambda: self.toggle("battle_on")),
                                  checked=lambda i: self.settings["battle_on"]),
                 pystray.MenuItem("클립보드 기록 (메모리에만)", act(lambda: self.toggle("clip_on")),
@@ -4114,6 +4120,8 @@ class App:
             self.memo_holder = self.pick_holder()
         self.check_workday()
         self.update_sign()
+        if self.sec % ROLE_TIP_SECONDS == 0:
+            self.role_tip()                             # 맡은 일 풍선 도움말
         if self.sec % 60 == 0:
             self.stats.save()
             self.todos.rollover()
@@ -4423,6 +4431,30 @@ class App:
             used[role] = used.get(role, 0) + 1
         for w in self.chats.values():
             w.refresh()
+
+    def role_tip(self):
+        """한 마리씩 돌아가며 맡은 일을 풍선으로. 같은 친구는 차례마다 '맡은 일' / '이렇게 말해 보세요'를 번갈아.
+        집중·회의·자리 비움이거나, 자는 중·바쁜 중·다른 말을 하는 중인 친구는 건너뜀."""
+        if (not self.settings["role_tips"] or not self.visible or self.away or self.quiet()
+                or self.meeting or getattr(self, "restoring", False)):
+            return
+        ready = [p for p in self.pets if p.role and not p.auto_hidden and not p.bubble and not p.battle
+                 and not p.chase and not p.called and p.state == "ground"
+                 and p.act in ("idle", "walk", "happy") and p.orient() == "floor"
+                 and not is_outer(p.x - p.cw / 2, p.y - 20)      # 화면 끝이면 풍선이 잘리니 다음에
+                 and not is_outer(p.x + p.cw / 2, p.y - 20)]
+        if not ready:
+            return
+        p = min(ready, key=lambda q: q.tip_at)           # 가장 오래전에 말한 친구 차례
+        p.tip_at = time.time()
+        p.tip_n += 1
+        if p.tip_n % 2:
+            p.say(f"나는 {self.role_label(p)}!" if p.role == bot.SUPER
+                  else f"나는 {self.role_label(p)}이야!", ROLE_TIP_TICKS)
+        else:
+            hints = bot.SUPER_HINTS if p.role == bot.SUPER else bot.ROLES[p.role][2]
+            hint = hints[(p.tip_n // 2 - 1) % len(hints)].strip().rstrip(":")
+            p.say(f"나를 클릭해서 '{hint}' 하고 말해 봐!", ROLE_TIP_TICKS)
 
     def give_role(self, pet, role):
         """맡은 일 바꾸기: 그 일을 하던 친구와 서로 바꿈."""
