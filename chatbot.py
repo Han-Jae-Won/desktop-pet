@@ -1,7 +1,7 @@
 """
 펫 챗봇 (오프라인: 인터넷을 쓰지 않고 정해진 말만 알아들음)
 
-- 펫마다 담당 하나 (ROLES): 할 일·메모·알림·뽀모도로·일정·습관·통계. 자기 담당만 처리
+- 펫마다 담당 하나 (ROLES): 할 일·메모·알림·뽀모도로·일정·습관·통계·프로그램 실행. 자기 담당만 처리
 - 화면의 펫 중 한 마리는 슈퍼 비서(SUPER): 무슨 일이든 받아 담당 펫을 불러 시키고, 친구도 부름
 - 지우기처럼 되돌릴 수 없는 일은 한 번 물어본 뒤에 함
 - Brain 은 화면을 모르는 순수한 대화 처리, ChatWindow 는 대화 창
@@ -28,12 +28,13 @@ ROLES = {
     "timebox": ("일정", "오늘 시간표를 관리해요.", ["오늘 일정", "15시에 회의 1시간 일정 추가"]),
     "habit": ("습관", "매일 하는 습관을 챙겨요.", ["습관 목록", "습관 추가: "]),
     "stats": ("통계", "집중 기록과 통계를 알려 드려요.", ["오늘 통계", "이번 주 통계"]),
+    "run": ("실행", "등록해 둔 프로그램을 실행해요.", ["프로그램 목록", "프로그램 등록"]),
 }
 SUPER_HINTS = ["오늘 브리핑", "모두 모여!", "도움말"]
 NOUNS = {   # 담당을 알아보는 낱말
     "todo": r"할\s?일|투두|todo", "memo": r"메모", "reminder": r"알림|리마인더",
     "pomo": r"뽀모도로|뽀모|집중|타이머", "timebox": r"일정|스케줄|시간표",
-    "habit": r"습관", "stats": r"통계|기록",
+    "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행",
 }
 
 # 지우기·열기·부르기는 문장 끝에 올 때만 명령 ("예약 취소하라고 알려줘" 의 취소는 내용)
@@ -45,6 +46,8 @@ FIND = re.compile(r"찾|검색")
 ADD = re.compile(r"추가|등록|저장|적어|만들|넣어")
 ADD_END = re.compile(r"(?:^|\s)(?:추가|등록|저장|적어|만들어|넣어)" + TAIL + r"|메모\s*(?:좀\s*)?(?:해|남겨)" + TAIL)
 WAKE_END = re.compile(r"(?:알려|깨워)" + TAIL)
+RUN = re.compile(r"(?:실행|켜|띄워|열어|시작)" + TAIL)
+RUN_WORD = re.compile(r"실행" + TAIL)
 OPEN = re.compile(r"(?:열어|창\s*(?:띄|켜))" + TAIL)
 YES = re.compile(r"(?:네|넵|예|응|어|ㅇㅇ|ㅇ|그래|좋아|좋아요|ok|okay|yes|y|해|해줘|지워|지워줘|맞아)[.!~ ]*", re.I)
 NO = re.compile(r"(?:아니|아니요|아니오|아뇨|ㄴㄴ|no|n|취소|됐어|하지\s?마|그만)[.!~ ]*", re.I)
@@ -275,13 +278,24 @@ class Brain:
             return self.super(text, pet)
         return [(None, self.specialist(text, role))]
 
+    def detect(self, text, role=None):
+        """'메모장 실행'처럼 등록한 프로그램 이름이 나오면 실행 담당, 아니면 낱말로 판단."""
+        if command(RUN, text) and self.app.programs.find_names(text):
+            return "run"
+        if command(RUN_WORD, text) and not re.search(NOUNS["pomo"], text):
+            return "run"                         # 등록 안 된 '메모장 실행'을 메모 담당의 일로 보지 않게
+        if role == "run" and not is_add(text) and any(
+                i["name"].casefold() == text.casefold() for i in self.app.programs.items):
+            return "run"                         # 실행 담당에게 이름만
+        return detect(text)
+
     def specialist(self, text, role):
         small = self.small_talk(text)
         if small:
             return small
         if not is_add(text) and re.search(r"도움말|도와줘|뭘? ?할 수 있", text):
             return self.help(role)
-        want = detect(text)
+        want = self.detect(text, role)
         if want and want != role:
             boss = self.app.super_pet()
             return (f"그건 {ROLES[want][0]} 담당 일이에요. 저는 {ROLES[role][0]}만 맡고 있어요."
@@ -297,7 +311,7 @@ class Brain:
                 return [(None, called)]
         if not is_add(text) and re.search(r"브리핑|오늘 어때|하루 요약|오늘 요약", text):
             return [(None, self.briefing())]
-        want = detect(text)
+        want = self.detect(text)
         if number(text) is not None and self.recent and (
                 want is None or (self.recent == "todo" and want == "pomo"
                                  and not re.search(r"뽀모|타이머", text))):
@@ -387,7 +401,8 @@ class Brain:
                 "pomo": "집중 시작 / 일시정지 / 계속 / 건너뛰기 / 중지 / 얼마나 남았어?",
                 "timebox": "오늘 일정 / 15시에 회의 1시간 일정 추가 / 1번 삭제 / 일정 창 열어줘",
                 "habit": "습관 목록 / 습관 추가: 물 마시기 / 1번 완료 / 1번 삭제",
-                "stats": "오늘 통계 / 이번 주 통계 / 통계 창 열어줘"}[role]
+                "stats": "오늘 통계 / 이번 주 통계 / 통계 창 열어줘",
+                "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제"}[role]
         return f"저는 {ROLES[role][0]} 담당이에요. {ROLES[role][1]}\n예: {more}"
 
     def briefing(self):
@@ -819,6 +834,75 @@ class Brain:
             goal = app.settings["goal_pomos"]
             return app.stats.summary() + (f" 하루 목표는 {goal}개예요." if goal else "")
         return self.unknown("stats")
+
+    # ----- 프로그램 실행
+    def do_run(self, text, plain):
+        app, store = self.app, self.app.programs
+        items, noun = store.items, NOUNS["run"]
+        m = re.match(r"\s*(?:프로그램|실행)(?:을|를|에)?\s*(?:추가|등록|저장)(?:\s*[:：]\s*|\s+|$)(.*)", text, re.S)
+        if m:
+            body = re.sub(r"^(?:해|해줘|해주세요|할래|하기|하자|줘)[.!~?]*$", "", m.group(1).strip())
+            return self.program_add(body)
+        if is_add(text):
+            return self.program_add("")
+        if command(DEL, text):
+            it, why = self.choose("run", text, items, lambda i: i["name"], noun)
+            if not it:
+                return why
+
+            def remove():
+                if not store.get(it["id"]):
+                    return "이미 지워진 프로그램이에요."
+                store.delete(it["id"])
+                app.after_program_change()
+                return f"'{it['name']}' 등록을 지웠어요. 프로그램 자체는 그대로예요."
+            return self.ask(f"'{it['name']}' 등록을 지울까요?", remove)
+        named = store.find_names(text)
+        wants = command(RUN, text)
+        if named and (wants or any(i["name"].casefold() == text.casefold() for i in named)):
+            return "\n".join(app.run_program(i) or f"'{i['name']}'을(를) 실행했어요!" for i in named)
+        if number(text) is not None and wants:
+            it, why = self.choose("run", text, items, lambda i: i["name"], noun)
+            return why if not it else app.run_program(it) or f"'{it['name']}'을(를) 실행했어요!"
+        if re.search(r"창|편집|수정", text) and not re.search(r"목록", text):
+            app.open_window("programs")
+            return "프로그램 등록 창을 열었어요."
+        if not wants and (not plain or LIST.search(text)):
+            self.last["run"] = list(items[:10])
+            return (f"등록한 프로그램 {len(items)}개예요.\n" + self.numbered(items, lambda i: i["name"])) if items \
+                else "아직 등록한 프로그램이 없어요. '프로그램 등록'이라고 해 보세요."
+        if wants:
+            q = RUN.sub(" ", text)
+            q = " ".join(re.sub(r"(?:프로그램)(?:을|를|좀)?(?=\s|$)", " ", q).split())
+            q = re.sub(r"(?<=\S\S)(?:을|를)$", "", q).strip().casefold()
+            if not q:
+                return "어떤 프로그램을 실행할까요? '프로그램 목록'으로 볼 수 있어요."
+            hits = [i for i in items if q in i["name"].casefold()]
+            if len(hits) == 1:
+                return app.run_program(hits[0]) or f"'{hits[0]['name']}'을(를) 실행했어요!"
+            if hits:
+                self.last["run"] = hits[:10]
+                return "여러 개가 있어요. 번호로 말해 주세요.\n" + self.numbered(hits, lambda i: i["name"])
+            return f"'{q}'은(는) 등록되지 않은 프로그램이에요. '프로그램 등록'이라고 하면 등록 창을 열게요."
+        return self.unknown("run")
+
+    def program_add(self, body):
+        """'이름 = 위치' 또는 위치만. 비었으면 등록 창을 엶."""
+        app = self.app
+        if not body:
+            app.open_window("programs")
+            return "프로그램 등록 창을 열었어요. '+ 프로그램 등록'을 눌러 주세요."
+        name, sep, path = body.partition("=")
+        if not sep:
+            name, path = "", body
+        path = path.strip().strip('"').strip()
+        name = name.strip() or path.replace("/", "\\").rsplit("\\", 1)[-1].rsplit(".", 1)[0]
+        why = app.programs.problem(name, path)
+        if why:
+            return why + " 예: 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe"
+        app.programs.add(name, path)
+        app.after_program_change()
+        return f"'{name}'을(를) 등록했어요. '{name} 실행'이라고 말해 주세요."
 
 
 # ---------------------------------------------------------------- 대화 창 --

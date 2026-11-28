@@ -46,6 +46,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 import productivity as prod
 import extras as ex
+import programs as pg
 import chatbot as bot
 from productivity import fmt_when, fmt_minutes, parse_when  # noqa: F401 (parse_when: 테스트용)
 
@@ -2304,6 +2305,13 @@ class Pet:
         if self.app.memos.items:
             m.add_command(label=f"메모 목록 ({len(self.app.memos.items)}개)",
                           command=lambda: self.app.open_window("memos"))
+        progs = tk.Menu(m, tearoff=0)
+        for it in self.app.programs.items:
+            progs.add_command(label=it["name"], command=lambda it=it: self.app.run_program(it, tell=True))
+        if self.app.programs.items:
+            progs.add_separator()
+        progs.add_command(label="프로그램 등록·편집...", command=lambda: self.app.open_window("programs"))
+        m.add_cascade(label="프로그램 실행", menu=progs)
         m.add_command(label=f"할 일 목록... ({len(self.app.todos.pending())}개 남음)",
                       command=lambda: self.app.open_window("todo"))
         m.add_separator()
@@ -2836,6 +2844,7 @@ class App:
         # ---- 추가 생산성 (extras.py)
         self.habits = ex.HabitStore()
         self.launcher = ex.Launcher()
+        self.programs = pg.ProgramStore()  # 실행 담당이 실행할 프로그램
         self.clip = ex.Clipboard(self)
         self.meeting_rec, self.meeting_done = {}, {}
         self.best_slots, self.best_slots_at = [], 0.0
@@ -2933,6 +2942,7 @@ class App:
                                        checked=lambda i, k=k: self.settings["focus_sound"] == k)
                       for k, label in prod.SOUNDS])),
             )),
+            pystray.MenuItem("프로그램 실행", pystray.Menu(lambda: self.program_menu_items(act))),
             pystray.MenuItem("할 일 알림", pystray.Menu(lambda: self.reminder_menu_items(act))),
             pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)",
                              act(lambda: self.open_window("todo"))),
@@ -3957,7 +3967,7 @@ class App:
                "meeting_prompt": ex.MeetingPrompt, "meeting_notes": ex.MeetingNotesWindow,
                "followup": ex.FollowupWindow, "workset": ex.WorksetWindow,
                "launcher": ex.LauncherWindow, "clip": ex.ClipWindow,
-               "downloads": ex.DownloadsWindow}[kind]
+               "downloads": ex.DownloadsWindow, "programs": pg.ProgramWindow}[kind]
         w = self.ui_windows.get(kind)
         if w and w.alive():
             w.show()
@@ -4281,6 +4291,39 @@ class App:
                 o.say(random.choice(["알림이에요!", "잊지 마요~", "시간 됐어요!"]), 90)
         self.notify(r["text"], title)
 
+    # ----- 프로그램 실행 (programs.py)
+    def program_menu_items(self, act):
+        """트레이 '프로그램 실행' 메뉴 (열 때마다 새로 만듦)."""
+        for it in list(self.programs.items):
+            yield pystray.MenuItem(it["name"].replace("&", "&&"),
+                                   act(lambda it=it: self.run_program(it, tell=True)))
+        if self.programs.items:
+            yield pystray.Menu.SEPARATOR
+        yield pystray.MenuItem("프로그램 등록·편집...", act(lambda: self.open_window("programs")))
+
+    def run_program(self, it, tell=False):
+        """등록한 프로그램 실행. 실행 담당(없으면 다른 친구)이 말해 줌. 반환: 문제(문자열) 또는 None.
+        tell: 문제가 있으면 트레이 알림으로도 알림 (메뉴에서 실행했을 때)."""
+        why = self.programs.run(it)
+        why = bot.josa(why) if why else None
+        p = self.role_pet("run") or self.pick_holder()
+        if p:
+            if p.act == "sleep":
+                p.clear_bubble()
+                p.act, p.act_ticks = "idle", 30
+            p.say(why.split(":")[0] if why else f"{it['name']} 실행!", 110 if why else 80)
+            if not why:
+                p.start_sig()
+        if why and tell:
+            self.notify(why, "데스크톱 펫 - 프로그램 실행")
+        return why
+
+    def after_program_change(self):
+        self.tray.update_menu()
+        w = self.ui_windows.get("programs")
+        if w and w.alive():
+            w.refresh()
+
     def reminder_menu_items(self, act):
         """트레이 '할 일 알림' 메뉴 (열 때마다 새로 만듦)."""
         yield pystray.MenuItem("새 알림 추가...  (Ctrl+Alt+R)", act(self.open_reminder_form))
@@ -4430,6 +4473,9 @@ class App:
             p.role, p.auto_super = role, False
             used[role] = used.get(role, 0) + 1
         for w in self.chats.values():
+            w.refresh()
+        w = self.ui_windows.get("programs")          # '실행 담당 부르기' 단추
+        if w and w.alive():
             w.refresh()
 
     def role_tip(self):
