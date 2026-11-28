@@ -599,8 +599,8 @@ STAGES = [("아기", "아기가", 1, 3, 0.85),
           ("거인", "거인이", 22, 8, 1.0),
           ("전설", "전설이", 30, 10, 1.0)]
 MAX_LEVEL = 30
-BASE_HEIGHT = 54             # Lv.1 키(px). 레벨마다 조금씩 커져 Lv.30에 5배
-MAX_GROWTH = 5.0
+BASE_HEIGHT = 54             # Lv.1 키(px). 레벨마다 조금씩 커져 Lv.30에 3배
+MAX_GROWTH = 3.0
 
 
 def body_height(level):
@@ -894,7 +894,7 @@ class Pet:
 
     # ----- 성장
     def set_scale(self):
-        """레벨에 맞게 키(Lv.1 54px -> Lv.30 5배)·창 크기·속도·그림을 다시 만듦."""
+        """레벨에 맞게 키(Lv.1 54px -> Lv.30 3배)·창 크기·속도·그림을 다시 만듦."""
         speed_x = STAGES[self.stage][4]
         height = body_height(self.level)
         self.s = max(2, round(height / 15))
@@ -952,7 +952,7 @@ class Pet:
         self.frame = "happy"
         self.set_scale()                              # 레벨마다 조금씩 커짐
         if self.level >= MAX_LEVEL:
-            self.say(f"Lv.{self.level} 전설이 됐어! (5배!)", 100)
+            self.say(f"Lv.{self.level} 전설이 됐어! ({MAX_GROWTH:g}배!)", 100)
         elif self.stage == stage_of(self.level) and STAGES[self.stage][2] == self.level:
             self.say(f"쑥쑥! {STAGES[self.stage][1]} 됐어!", 90)
         else:
