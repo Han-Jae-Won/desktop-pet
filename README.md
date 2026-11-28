@@ -21,7 +21,20 @@ python build.py          # -> dist\DesktopPets.exe
 | `pet.pyw` | 캐릭터 엔진(이동·벽 타기·곡예·전투·성장), 트레이, 뽀모도로, 알림 |
 | `productivity.py` | 할 일, 통계, 리포트, 회의 감지, 배경음, 단축키, 설정 창 |
 | `extras.py` | 타임박싱, 습관, 회의 메모, 출근 세트, 빠른 실행, 클립보드, 다운로드 정리 |
-| `chars/` | 캐릭터 그림 (`tools/slice_chars.py` 로 한 장짜리 이미지에서 잘라 냄) |
+| `chars/` | 1번 그룹 캐릭터 그림 (`tools/slice_chars.py` 로 한 장짜리 이미지에서 잘라 냄), `groups.json` 그룹 목록 |
+| `chars/dino/` | 2번 그룹 '공룡 친구들' 7종 (`tools/make_dinos.py` 로 그림) |
 | `ad/` | 인스타 릴스 광고 영상·커버·음악 만들기 (`make_ad.py`, `make_cover.py`, `music.py`) |
+
+## 캐릭터 그룹
+트레이 메뉴 **캐릭터 그룹** 또는 캐릭터 오른쪽 클릭 메뉴에서 그룹을 고르면 그 그룹 친구들만 나와요
+(`모두 섞기`도 있어요). 다른 그룹 친구들은 레벨 그대로 쉬다가, 그 그룹을 다시 고르면 돌아와요.
+'친구 추가'와 '다른 캐릭터로 바꾸기'도 고른 그룹 안에서만 골라요.
+
+새 그룹 등록:
+- 함께 배포할 그룹: `chars/<폴더>/` 에 PNG(투명 배경, 얼굴은 왼쪽)와 `chars.json` 을 넣고 `chars/groups.json` 에 `{"id", "name", "dir"}` 한 줄 추가
+- 내 PC에서만 쓸 그룹: `%LOCALAPPDATA%\DesktopPets\groups\<그룹 이름>\` 에 PNG와 `chars.json` 을 넣으면 다음 실행 때 자동 등록
+
+`chars.json` 은 `[{"id": "그림 파일 이름", "name": "이름", "mbti": "", "desc": "소개", "hello": "인사", "lines": ["말버릇", ...]}]`
+(`mbti`·`hello`·`lines` 는 없어도 돼요).
 
 모든 기록은 `%LOCALAPPDATA%\DesktopPets` 에만 저장되고 인터넷으로 보내지 않아요.

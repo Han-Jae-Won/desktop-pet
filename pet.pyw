@@ -14,7 +14,9 @@
   집중 통계, 앱 사용 시간, 딴짓 감지, 눈·물·자세 알림, 퇴근 카운트다운과 하루 요약,
   회의 감지(카메라·마이크), 하루 목표·연속 기록, 빠른 메모, 아침 계획·저녁 회고,
   주간 리포트·CSV, 할 일별 시간, 집중 배경음, 손목 휴식, 몇 분마다 반복 알림
-- 오른쪽 클릭: 메뉴 (점프, 잠자기, 친구 추가, 보내기, 모두 종료)
+- 캐릭터 그룹: chars/groups.json (+ %LOCALAPPDATA%\\DesktopPets\\groups\\*) 의 그룹 중 하나만
+  골라서 내보냄 (1번 치이카와 친구들, 2번 공룡 친구들). 다른 그룹 친구는 레벨 그대로 쉬는 중
+- 오른쪽 클릭: 메뉴 (점프, 잠자기, 친구 추가, 캐릭터 그룹, 보내기, 모두 종료)
 - 트레이 아이콘: 보이기/숨기기(아이콘 클릭), 친구 추가, 모두 재우기/깨우기,
   Windows 시작 시 실행, 종료
 
@@ -396,10 +398,11 @@ def palette(coat):
     return pal
 
 
-def tray_icon_image(size=64):
-    """트레이·exe 아이콘: 첫 번째 그림 캐릭터 (없으면 도트 고양이)."""
-    if IMAGE_CHARS:
-        src = load_char_image(SPECIES[IMAGE_CHARS[0]]["image"]).copy()
+def tray_icon_image(size=64, names=None):
+    """트레이·exe 아이콘: 첫 번째 그림 캐릭터 (names 를 주면 그중 첫 그림 캐릭터, 없으면 도트 고양이)."""
+    pics = [n for n in (names or IMAGE_CHARS) if "image" in SPECIES[n]] or IMAGE_CHARS
+    if pics:
+        src = load_char_image(SPECIES[pics[0]]["image"]).copy()
         src.thumbnail((size, size), Image.LANCZOS)
         out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         out.paste(src, ((size - src.width) // 2, (size - src.height) // 2), src)
@@ -571,23 +574,73 @@ OLD_TO_NEW = {"고양이": "하치와레", "강아지": "치이카와", "토끼"
               "병아리": "모몽가", "곰": "쿠리만쥬"}     # 예전 도트 동물 -> 새 캐릭터
 
 
+USER_GROUPS_DIR = os.path.join(prod.DATA_DIR, "groups")   # 직접 등록하는 그룹 폴더
+
+
+def group_sources():
+    """[(그룹 id, 이름, 폴더)].
+    - chars/groups.json 에 적힌 그룹 (없으면 chars/ 하나가 그룹 하나)
+    - %LOCALAPPDATA%\\DesktopPets\\groups\\<폴더>\\chars.json 이 있으면 그 폴더도 그룹으로 등록"""
+    out = []
+    cfg = prod.load_json(resource_path("chars", "groups.json"), None)
+    if isinstance(cfg, list) and cfg:
+        for g in cfg:
+            if isinstance(g, dict) and g.get("id"):
+                out.append((str(g["id"]), str(g.get("name") or g["id"]),
+                            resource_path("chars", *[p for p in [g.get("dir", "")] if p])))
+    else:
+        out.append(("main", "친구들", resource_path("chars")))
+    try:
+        subs = sorted(os.listdir(USER_GROUPS_DIR))
+    except OSError:
+        subs = []
+    for sub in subs:
+        folder = os.path.join(USER_GROUPS_DIR, sub)
+        if os.path.isfile(os.path.join(folder, "chars.json")):
+            out.append(("user:" + sub, sub, folder))
+    return out
+
+
 def load_image_chars():
-    """chars/chars.json 의 그림 캐릭터들을 SPECIES 에 추가하고 이름 목록을 돌려줌."""
-    meta = prod.load_json(resource_path("chars", "chars.json"), [])
-    names = []
+    """그룹별 chars.json 의 그림 캐릭터들을 SPECIES 에 추가.
+    반환: [{"id", "name", "chars": [캐릭터 이름]}] (캐릭터가 하나도 없는 그룹은 뺌).
+    chars.json 은 캐릭터 목록, 또는 {"name": 그룹 이름, "chars": [...]}.
+    캐릭터: {"id"(그림 파일 이름), "name", "mbti", "desc", "hello", "lines", "speed"}"""
+    groups, seen = [], set()
     foods = list(FOODS.values())
-    for i, m in enumerate(meta if isinstance(meta, list) else []):
-        path = resource_path("chars", m.get("id", "") + ".png")
-        if not os.path.exists(path):
+    i = 0
+    for gid, gname, folder in group_sources():
+        if gid in seen:
             continue
-        name, mbti = m["name"], m.get("mbti", "")
-        hello, extra = CHAR_EXTRA.get(name, ("안녕!", []))
-        SPECIES[name] = dict(image=path, mbti=mbti, desc=m.get("desc", ""), coats=[{}],
-                             hello=hello, lines=extra + [m.get("desc", ""), f"나는 {mbti}야!"],
-                             speed=2.3 if mbti.startswith("E") else 1.9,
-                             food=foods[i % len(foods)])
-        names.append(name)
-    return names
+        seen.add(gid)
+        meta = prod.load_json(os.path.join(folder, "chars.json"), [])
+        if isinstance(meta, dict):
+            gname = str(meta.get("name") or gname)
+            meta = meta.get("chars", [])
+        names = []
+        for m in meta if isinstance(meta, list) else []:
+            if not isinstance(m, dict) or not m.get("name"):
+                continue
+            path = os.path.join(folder, str(m.get("id", "")) + ".png")
+            name = str(m["name"])
+            if not os.path.exists(path) or name in SPECIES:   # 이름이 겹치면 먼저 온 쪽만
+                continue
+            mbti, desc = str(m.get("mbti", "")), str(m.get("desc", ""))
+            hello, extra = CHAR_EXTRA.get(name, ("안녕!", []))
+            if isinstance(m.get("lines"), list):
+                extra = [str(t) for t in m["lines"]]
+            lines = extra + [t for t in (desc, f"나는 {mbti}야!" if mbti else "") if t]
+            speed = m.get("speed")
+            SPECIES[name] = dict(image=path, mbti=mbti, desc=desc, coats=[{}], group=gid,
+                                 hello=str(m.get("hello") or hello), lines=lines or ["안녕!"],
+                                 speed=float(speed) if isinstance(speed, (int, float))
+                                 else (2.3 if mbti.startswith("E") else 1.9),
+                                 food=foods[i % len(foods)])
+            names.append(name)
+            i += 1
+        if names:
+            groups.append({"id": gid, "name": gname, "chars": names})
+    return groups
 
 
 # ---------------------------------------------------------------- 성장 -----
@@ -619,6 +672,7 @@ def stage_of(level):
 SAVE_FILE = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
                          APP_NAME, "pets.json")
 SETTINGS_FILE = os.path.join(os.path.dirname(SAVE_FILE), "settings.json")
+MAX_RESTING = 60             # 쉬는 친구 보관 수 (그룹마다 키운 친구를 남겨 두려고 넉넉히)
 DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모니터에선 숨기
                     "break_reminder": True,    # 오래 일하면 휴식 알림
                     "break_minutes": 50,
@@ -644,6 +698,7 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "workday_weekdays": True,
                     "workday_last": "",        # 마지막으로 하루 요약을 알려 준 날짜
                     "pet_count": 3,            # 화면에 나오는 캐릭터 수
+                    "char_group": "",          # 고른 캐릭터 그룹 id ("" = 첫 그룹, "all" = 모두 섞기)
                     "battle_on": True,         # 친구끼리 부딪히면 가끔 한판 승부
                     "meeting_on": True,        # 1. 카메라·마이크를 쓰면 회의 중
                     "meeting_mode": "hide",    #    hide(숨기기) / quiet(조용히만)
@@ -735,9 +790,24 @@ FOODS = {   # 종류: (반응, 그림)
 }
 HEART = [".RR.RR.", "RRRRRRR", "RRRRRRR", ".RRRRR.", "..RRR..", "...R..."]
 
-# 고를 수 있는 캐릭터: 그림 캐릭터가 있으면 그것들, 없으면 예전 도트 동물
-IMAGE_CHARS = load_image_chars()
-CHAR_LIST = IMAGE_CHARS or [n for n in SPECIES if "image" not in SPECIES[n]]
+# 고를 수 있는 캐릭터: 그림 캐릭터 그룹들, 하나도 없으면 예전 도트 동물 한 그룹
+CHAR_GROUPS = load_image_chars()
+IMAGE_CHARS = [n for g in CHAR_GROUPS for n in g["chars"]]
+if not CHAR_GROUPS:
+    CHAR_GROUPS = [{"id": "dot", "name": "도트 동물",
+                    "chars": [n for n in SPECIES if "image" not in SPECIES[n]]}]
+CHAR_LIST = [n for g in CHAR_GROUPS for n in g["chars"]]     # 모든 그룹의 캐릭터
+GROUP_ALL = "all"                                             # 설정값: 모든 그룹 섞기
+
+
+def group_chars(gid):
+    """그룹의 캐릭터 이름들 (GROUP_ALL 이면 전부, 모르는 id 면 첫 그룹)."""
+    if gid == GROUP_ALL:
+        return CHAR_LIST
+    for g in CHAR_GROUPS:
+        if g["id"] == gid:
+            return g["chars"]
+    return CHAR_GROUPS[0]["chars"]
 
 
 def char_label(name):
@@ -811,7 +881,7 @@ class Pet:
     def __init__(self, app, species=None, saved=None):
         self.app = app
         saved = saved or {}
-        self.species = saved.get("species") or species or random.choice(CHAR_LIST)
+        self.species = saved.get("species") or species or random.choice(app.char_list())
         sp = SPECIES[self.species]
         self.coat = saved.get("coat") or random.choice(sp["coats"])
         self.hat = app.hat_on
@@ -1910,16 +1980,22 @@ class Pet:
         m.add_separator()
         sub = tk.Menu(m, tearoff=0)
         sub.add_command(label="아무나", command=self.app.add_pet)
-        for name in CHAR_LIST:
+        for name in self.app.char_list():
             sub.add_command(label=char_label(name), command=lambda n=name: self.app.add_pet(n))
         m.add_cascade(label="친구 추가", menu=sub)
         if IMAGE_CHARS:
             sub2 = tk.Menu(m, tearoff=0)
-            for name in CHAR_LIST:
+            for name in self.app.char_list():
                 if name != self.species:
                     sub2.add_command(label=char_label(name),
                                      command=lambda n=name: self.app.change_char(self, n))
             m.add_cascade(label="다른 캐릭터로 바꾸기", menu=sub2)
+        if len(CHAR_GROUPS) > 1:
+            sub3 = tk.Menu(m, tearoff=0)
+            for gid, label in self.app.group_choices():
+                mark = "✓ " if self.app.settings["char_group"] == gid else "    "
+                sub3.add_command(label=mark + label, command=lambda g=gid: self.app.set_group(g))
+            m.add_cascade(label="캐릭터 그룹", menu=sub3)
         m.add_command(label="이 친구 쉬게 하기", command=lambda: self.app.remove_pet(self))
         m.add_command(label="모두 종료", command=self.app.quit)
         try:
@@ -2430,14 +2506,20 @@ class App:
             self.start_hotkeys()
         # 저장된 친구들을 불러와 '캐릭터 수'(기본 3)만큼 내보냄.
         # 많으면 나머지는 쉬게 하고, 모자라면 쉬던 친구 -> 새 캐릭터 순으로 채움
+        # 고른 그룹이 아닌 친구는 쉬게 함 (그룹을 다시 고르면 돌아옴)
         active, self.resting = self.load()
         n = self.settings["pet_count"]
-        self.resting = active[n:] + self.resting
-        spawn = [(None, d) for d in active[:n]]
-        while len(spawn) < n and self.resting:
-            spawn.append((None, self.resting.pop(0)))
+        allowed = set(self.char_list())
+        mine = [d for d in active if d["species"] in allowed]
+        self.resting = mine[n:] + [d for d in active if d["species"] not in allowed] + self.resting
+        spawn = [(None, d) for d in mine[:n]]
+        while len(spawn) < n:
+            d = self.take_resting()
+            if d is None:
+                break
+            spawn.append((None, d))
         planned = {d["species"] for _, d in spawn}
-        for name in CHAR_LIST:
+        for name in self.char_list():
             if len(spawn) >= n:
                 break
             if name not in planned:
@@ -2459,9 +2541,14 @@ class App:
         def act(f):
             return lambda icon, item: self.tasks.put(f)
 
-        friends = [pystray.MenuItem("아무나", act(lambda: self.add_pet()))]
-        friends += [pystray.MenuItem(char_label(n), act(lambda n=n: self.add_pet(n)))
-                    for n in CHAR_LIST]
+        def friends():                   # 고른 그룹의 캐릭터 (그룹을 바꾸면 메뉴도 바뀜)
+            return [pystray.MenuItem("아무나", act(lambda: self.add_pet()))] + \
+                   [pystray.MenuItem(char_label(n), act(lambda n=n: self.add_pet(n)))
+                    for n in self.char_list()]
+
+        groups = [pystray.MenuItem(label, act(lambda g=gid: self.set_group(g)), radio=True,
+                                   checked=lambda i, g=gid: self.settings["char_group"] == g)
+                  for gid, label in self.group_choices()]
         menu = pystray.Menu(
             pystray.MenuItem(lambda i: self.meeting_label() + (" — 친구들 숨김" if self.meeting_hide()
                                                                else " — 조용히"),
@@ -2476,7 +2563,9 @@ class App:
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(lambda i: f"쉬는 친구 {len(self.resting)}명 (수를 늘리면 먼저 돌아와요)",
                                  None, enabled=False))),
-            pystray.MenuItem("친구 추가", pystray.Menu(*friends)),
+            pystray.MenuItem(lambda i: f"캐릭터 그룹: {self.group_name()}", pystray.Menu(*groups),
+                             visible=len(CHAR_GROUPS) > 1),
+            pystray.MenuItem("친구 추가", pystray.Menu(friends)),
             pystray.MenuItem("모두 먹이 주기", act(lambda: [p.feed() for p in self.pets
                                                          if p.act != "sleep"])),
             pystray.MenuItem("술래잡기 시작", act(lambda: self.start_chase())),
@@ -2567,7 +2656,7 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("종료", act(self.quit)),
         )
-        return pystray.Icon(APP_NAME, tray_icon_image(), "데스크톱 펫", menu)
+        return pystray.Icon(APP_NAME, tray_icon_image(names=self.char_list()), "데스크톱 펫", menu)
 
     def welcome(self):
         try:
@@ -2602,6 +2691,8 @@ class App:
             s["season"] = "auto"
         s["break_minutes"] = clamp(s["break_minutes"], 10, 240)
         s["pet_count"] = clamp(s["pet_count"], 0, 20)
+        if s["char_group"] not in [g["id"] for g in CHAR_GROUPS] + [GROUP_ALL]:
+            s["char_group"] = CHAR_GROUPS[0]["id"]
         if s["focus_sound"] not in dict(prod.SOUNDS):
             s["focus_sound"] = "off"
         if s["meeting_mode"] not in ("hide", "quiet"):
@@ -3950,12 +4041,54 @@ class App:
         if pet in self.pets:
             self.pets.remove(pet)
         self.resting.insert(0, pet.to_dict())
-        del self.resting[30:]
+        del self.resting[MAX_RESTING:]
+
+    # ----- 캐릭터 그룹
+    def char_list(self):
+        """지금 고른 그룹의 캐릭터들."""
+        return group_chars(self.settings["char_group"])
+
+    def group_choices(self):
+        """[(설정값, 메뉴 글)] 그룹들 + 모두 섞기."""
+        out = [(g["id"], f"{g['name']} ({len(g['chars'])})") for g in CHAR_GROUPS]
+        return out + [(GROUP_ALL, f"모두 섞기 ({len(CHAR_LIST)})")]
+
+    def group_name(self):
+        gid = self.settings["char_group"]
+        return next((g["name"] for g in CHAR_GROUPS if g["id"] == gid), "모두 섞기")
+
+    def take_resting(self):
+        """쉬는 친구 중 지금 그룹에 속한 첫 친구를 꺼냄 (없으면 None)."""
+        allowed = set(self.char_list())
+        for i, d in enumerate(self.resting):
+            if d["species"] in allowed:
+                return self.resting.pop(i)
+        return None
+
+    def set_group(self, gid):
+        """그룹을 바꿈: 다른 그룹 친구들은 쉬러 가고(레벨 그대로), 이 그룹 친구들이 같은 수만큼 나옴."""
+        if gid == self.settings["char_group"]:
+            return
+        self.settings["char_group"] = gid
+        self.save_settings()
+        allowed = set(self.char_list())
+        for p in list(self.pets):
+            if p.species not in allowed:
+                self.retire(p)
+        if not self.visible:
+            self.set_visible(True)
+        self.adjust_pet_count()
+        try:
+            self.tray.icon = tray_icon_image(names=self.char_list())
+        except Exception:
+            traceback.print_exc()
+        self.tray.update_menu()
 
     def new_species(self):
-        """아직 화면에 없는 캐릭터 중에서 하나."""
+        """아직 화면에 없는 캐릭터 중에서 하나 (지금 그룹에서)."""
         shown = {p.species for p in self.pets}
-        return random.choice([c for c in CHAR_LIST if c not in shown] or CHAR_LIST)
+        names = self.char_list()
+        return random.choice([c for c in names if c not in shown] or names)
 
     def set_pet_count(self, n):
         self.settings["pet_count"] = n
@@ -3971,8 +4104,8 @@ class App:
             p.say("잠깐 쉬러 갈게~", 30)
             self.retire(p)
         for i in range(n - len(self.pets)):
-            if self.resting:
-                d = self.resting.pop(0)
+            d = self.take_resting()
+            if d is not None:
                 self.root.after(i * 400, lambda d=d: self.add_pet(saved=d, count=False))
             else:
                 self.root.after(i * 400, lambda: self.add_pet(self.new_species(), count=False))
@@ -4002,7 +4135,7 @@ class App:
         else:
             active, resting = data, []
         clean = lambda lst: [d for d in map(self.clean_pet, lst if isinstance(lst, list) else []) if d]
-        return clean(active)[:20], clean(resting)[:30]
+        return clean(active)[:20], clean(resting)[:MAX_RESTING]
 
     def done_restoring(self):
         self.restoring = False
