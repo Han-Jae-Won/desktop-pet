@@ -16,7 +16,8 @@
   주간 리포트·CSV, 할 일별 시간, 집중 배경음, 손목 휴식, 몇 분마다 반복 알림
 - 캐릭터 그룹: chars/groups.json (+ %LOCALAPPDATA%\\DesktopPets\\groups\\*) 의 그룹 중 하나만
   골라서 내보냄 (1번 치이카와 친구들, 2번 공룡 친구들). 다른 그룹 친구는 레벨 그대로 쉬는 중
-- 오른쪽 클릭: 메뉴 (점프, 잠자기, 친구 추가, 캐릭터 그룹, 보내기, 모두 종료)
+- 캐릭터별 움직임: 걸음걸이·특기·효과가 캐릭터마다 다름 (CHAR_ANIM, 예: 택시 = 바퀴/돌진/매연)
+- 오른쪽 클릭: 메뉴 (점프, 곡예, 특기, 잠자기, 친구 추가, 캐릭터 그룹, 보내기, 모두 종료)
 - 트레이 아이콘: 보이기/숨기기(아이콘 클릭), 친구 추가, 모두 재우기/깨우기,
   Windows 시작 시 실행, 종료
 
@@ -492,9 +493,51 @@ def load_char_image(path):
     return _char_cache[path]
 
 
-def image_frames(path, height, hat=False):
-    """그림 캐릭터 한 장으로 동작별 그림 만들기: 걷기는 좌우로 뒤뚱, 기쁨은 납작,
-    떨어질 땐 길쭉, 잘 땐 옆으로 누움."""
+def lift_img(img, px):
+    """아래에 투명한 줄을 덧대 그림을 px 만큼 띄움 (바닥 기준으로 그리므로)."""
+    px = int(round(px))
+    if px <= 0:
+        return img
+    out = Image.new("RGBA", (img.width, img.height + px), (0, 0, 0, 0))
+    out.paste(img, (0, 0))
+    return out
+
+
+def squash_img(img, sx, sy):
+    return hard_alpha(img.resize((max(1, round(img.width * sx)), max(1, round(img.height * sy))),
+                                 Image.LANCZOS))
+
+
+def gait_frames(base, gait):
+    """걸음걸이별 걷기 그림 (기본 그림은 왼쪽을 봄: 앞으로 숙이기 = 반시계 = +각도).
+    반환: {동작: 그림} — idle/blink/happy 도 떠 있는 친구는 띄워서."""
+    h = base.height
+    if gait == "hop":            # 깡충: 한 발은 공중, 한 발은 착지하며 납작
+        return {"walk1": lift_img(base, h * 0.14), "walk2": squash_img(base, 1.06, 0.94)}
+    if gait == "drive":          # 바퀴: 기울지 않고 덜덜덜
+        return {"walk1": base, "walk2": lift_img(base, max(1, h * 0.025))}
+    if gait == "robot":          # 로봇: 뻣뻣하게 살짝
+        return {"walk1": lift_img(smooth_rotate(base, 2), max(1, h * 0.03)),
+                "walk2": smooth_rotate(base, -2)}
+    if gait == "stomp":          # 쿵쿵: 납작-길쭉
+        return {"walk1": smooth_rotate(squash_img(base, 1.05, 0.95), 3),
+                "walk2": smooth_rotate(squash_img(base, 0.97, 1.03), -3)}
+    if gait == "inch":           # 꼬물꼬물: 늘었다 줄었다
+        return {"walk1": squash_img(base, 1.12, 0.92), "walk2": squash_img(base, 0.92, 1.06)}
+    if gait == "sway":           # 크게 흔들흔들 (굴러가는 느낌)
+        return {"walk1": smooth_rotate(base, 11), "walk2": smooth_rotate(base, -11)}
+    if gait in ("float", "fly"):  # 둥실 / 날기: 늘 떠 있음
+        up, tilt = (h * 0.12, 4) if gait == "float" else (h * 0.22, 8)
+        still = lift_img(base, up)
+        return {"idle": still, "blink": still, "happy": lift_img(squash_img(base, 1.06, 0.94), up),
+                "walk1": lift_img(smooth_rotate(base, tilt), up + h * 0.05),
+                "walk2": lift_img(smooth_rotate(base, tilt / 2), up)}
+    return {"walk1": smooth_rotate(base, 6), "walk2": smooth_rotate(base, -6)}   # 뒤뚱
+
+
+def image_frames(path, height, hat=False, gait="waddle"):
+    """그림 캐릭터 한 장으로 동작별 그림 만들기: 걷기는 걸음걸이(gait)대로, 기쁨은 납작,
+    떨어질 땐 길쭉, 잘 땐 옆으로 누움. "base" 는 특기 동작용 원래 그림."""
     src = load_char_image(path)
     k = min(height / src.height, 1.3 * height / src.width)
     base = hard_alpha(src.resize((max(1, round(src.width * k)), max(1, round(src.height * k))),
@@ -508,25 +551,27 @@ def image_frames(path, height, hat=False):
         canvas.alpha_composite(hat_img, ((base.width - hat_img.width) // 2, 0))
         base = canvas
     w, h = base.size
-    return {
+    frames = {
+        "base": base,
         "idle": base,
         "blink": base,
-        "walk1": smooth_rotate(base, 6),
-        "walk2": smooth_rotate(base, -6),
         "fall": hard_alpha(base.resize((round(w * 0.92), round(h * 1.08)), Image.LANCZOS)),
         "happy": hard_alpha(base.resize((round(w * 1.08), round(h * 0.92)), Image.LANCZOS)),
         "sleep": smooth_rotate(base, 90),
     }
+    frames.update(gait_frames(base, gait))
+    return frames
 
 
 def frame_pils(species, coat, height=72, hat=False):
     """{(동작, 방향): 바닥용 PIL 그림} (키 height px). 기본 그림은 왼쪽을 봄(-1), 오른쪽(+1)은 좌우 반전."""
     sp = SPECIES[species]
     if "image" in sp:                                # 그림 캐릭터
-        frames = image_frames(sp["image"], height, hat)
+        frames = image_frames(sp["image"], height, hat, sp.get("anim", DEFAULT_ANIM)[0])
     else:                                            # 도트 동물 (도트 한 칸 크기로 맞춤)
         pal, s = palette(coat), max(2, round(height / 15))
         frames = {n: grid_to_pil(g, pal, s) for n, g in make_frames(sp, hat).items()}
+        frames["base"] = frames["idle"]
     out = {}
     for name, img in frames.items():
         out[(name, -1)] = img
@@ -538,6 +583,8 @@ def build_images(pils):
     """바닥/벽/천장 x 동작 x 방향 별 tk 그림."""
     imgs = {}
     for (name, d), img in pils.items():
+        if name == "base":                           # 특기 동작에서 그때그때 변형해 씀
+            continue
         for o in ORIENTS:
             im = img if o == "floor" else img.transpose(ORIENT_TRANSPOSE[o])
             imgs[(name, d, o)] = ImageTk.PhotoImage(im)
@@ -573,6 +620,84 @@ CHAR_EXTRA = {
 OLD_TO_NEW = {"고양이": "하치와레", "강아지": "치이카와", "토끼": "우사기",
               "병아리": "모몽가", "곰": "쿠리만쥬"}     # 예전 도트 동물 -> 새 캐릭터
 
+# ---------------------------------------------------------------- 캐릭터별 움직임 --
+# "걸음걸이/특기/효과"
+#  걸음걸이: waddle(뒤뚱) hop(깡충) drive(바퀴 덜덜) robot(뻣뻣) stomp(쿵쿵) inch(꼬물)
+#            sway(크게 흔들) float(둥실 떠 있음) fly(높이 날기)
+#  특기: dash(돌진) hop(제자리 콩콩) spin(빙글) roll(구르기) shake(부르르) wiggle(흔들춤)
+#        pulse(두근두근 커짐) boing(띠용) float(떠올랐다 내려옴) bow(꾸벅 인사) stretch(쭉 늘어남)
+#  효과: smoke dust fire steam notes sparkle stars bubbles drops rain leaves petals flakes
+#        zap confetti hearts siren
+GAITS = ("waddle", "hop", "drive", "robot", "stomp", "inch", "sway", "float", "fly")
+MOVES = ("dash", "hop", "spin", "roll", "shake", "wiggle", "pulse", "boing", "float", "bow", "stretch")
+EFFECTS = ("smoke", "dust", "fire", "steam", "notes", "sparkle", "stars", "bubbles", "drops", "rain",
+           "leaves", "petals", "flakes", "zap", "confetti", "hearts", "siren")
+DEFAULT_ANIM = ("waddle", "boing", "sparkle")
+CHAR_ANIM = {
+    # 치이카와 친구들
+    "치이카와": "waddle/shake/drops", "하치와레": "waddle/wiggle/notes", "우사기": "hop/spin/zap",
+    "모몽가": "waddle/pulse/hearts", "쿠리만쥬": "waddle/bow/steam", "랏코": "stomp/shake/dust",
+    "시사": "hop/wiggle/hearts", "카니": "waddle/wiggle/bubbles", "아노코": "waddle/boing/sparkle",
+    "데카츠요": "stomp/pulse/dust", "세이렌": "float/float/notes", "인어들": "float/wiggle/bubbles",
+    "홀랑맨": "hop/spin/sparkle", "노동갑옷씨": "robot/shake/dust", "오데": "hop/wiggle/notes",
+    "시야지료": "stomp/pulse/steam",
+    # 공룡 친구들
+    "티노": "stomp/hop/dust", "트리": "stomp/dash/dust", "롱이": "waddle/stretch/leaves",
+    "뾰족이": "stomp/pulse/sparkle", "피피": "fly/wiggle/sparkle", "안키": "stomp/shake/dust",
+    "알콩이": "hop/wiggle/sparkle",
+    # 자동차 친구들
+    "택시씨": "drive/dash/smoke", "딱정이": "drive/hop/hearts", "서핑밴": "drive/wiggle/notes",
+    "지프": "drive/hop/dust", "불끄미": "drive/dash/siren", "포크레니": "drive/shake/dust",
+    "아이스크림차": "drive/boing/notes", "칠공칠": "drive/dash/fire", "로켓카": "float/dash/fire",
+    "우편이": "drive/dash/hearts", "산악이": "drive/hop/dust", "콩알이": "drive/pulse/zap",
+    "클래식씨": "drive/bow/smoke", "순찰이": "drive/dash/siren", "깨끗이": "drive/shake/sparkle",
+    "불꽃이": "drive/shake/fire",
+    # 로봇 친구들
+    "깡통이": "robot/shake/zap", "민트봇": "drive/spin/hearts", "스페이스봇": "robot/float/fire",
+    "단추봇": "robot/wiggle/notes", "굴착봇": "drive/shake/dust", "새싹봇": "robot/boing/leaves",
+    "잠수봇": "float/float/bubbles", "레드봇": "robot/spin/sparkle", "태엽신사": "robot/bow/steam",
+    "냥봇": "hop/wiggle/hearts", "탐사봇": "drive/dash/dust", "디제이봇": "robot/wiggle/notes",
+    "셰프봇": "robot/shake/steam", "우주인": "float/float/stars", "레트로컴": "robot/boing/zap",
+    "블록봇": "robot/hop/confetti",
+    # 문구 친구들
+    "깎깎이": "robot/shake/dust", "테이프멍": "hop/wiggle/hearts", "철컥악어": "stomp/boing/dust",
+    "연필통봇": "robot/shake/sparkle", "지우니": "waddle/wiggle/dust", "싹둑이": "robot/spin/confetti",
+    "자벌레": "inch/stretch/dust", "클립이": "robot/boing/zap", "메모삐약": "hop/hop/confetti",
+    "만년필씨": "waddle/bow/drops", "계산이": "robot/hop/zap", "꾹토끼": "hop/boing/hearts",
+    "잉크냥": "waddle/wiggle/drops", "콕콕이": "waddle/shake/sparkle", "돌돌이": "sway/roll/confetti",
+    "공책이": "robot/bow/sparkle",
+    # 우주 친구들
+    "우주토끼": "float/hop/stars", "로버": "drive/dash/dust", "뿅UFO": "float/spin/sparkle",
+    "곰비행사": "float/wiggle/stars", "외눈이": "hop/boing/sparkle", "토성이": "float/spin/stars",
+    "운석봇": "stomp/shake/dust", "별똥이": "fly/dash/stars", "별자리봇": "robot/spin/stars",
+    "은하냥": "float/wiggle/stars", "안테나봇": "robot/spin/zap", "로켓이": "float/float/fire",
+    "둥실이": "float/pulse/bubbles", "정거장": "float/spin/sparkle", "화분외계인": "waddle/wiggle/leaves",
+    "은하젤리": "float/boing/bubbles",
+    # 정원 친구들
+    "선인이": "robot/shake/petals", "다육고슴": "waddle/pulse/leaves", "새싹펭귄": "waddle/hop/leaves",
+    "버섯집": "waddle/boing/sparkle", "물코": "stomp/wiggle/drops", "테라봇": "robot/pulse/sparkle",
+    "도토리": "sway/roll/leaves", "붕붕이": "fly/wiggle/petals", "무당이": "drive/dash/petals",
+    "솜토끼": "hop/float/flakes", "개굴이": "hop/hop/drops", "흙봇": "robot/shake/dust",
+    "이끼돌": "stomp/pulse/leaves", "해사자": "stomp/pulse/sparkle", "그루부엉": "waddle/bow/leaves",
+    "무지개구름": "float/float/rain",
+    # 디저트 친구들
+    "커피머신": "robot/shake/steam", "컵케이크곰": "hop/boing/confetti", "마카롱거북": "waddle/wiggle/hearts",
+    "식빵이": "hop/hop/steam", "크루쥐": "waddle/bow/hearts", "커피봇": "robot/shake/steam",
+    "팬케이크": "stomp/boing/hearts", "아이스바펭": "waddle/wiggle/flakes", "생크림냥": "waddle/pulse/hearts",
+    "도넛햄찌": "sway/roll/confetti", "티문어": "inch/wiggle/steam", "초코토끼": "hop/hop/hearts",
+    "메이플봇": "robot/bow/drops", "밀크셰이크": "waddle/shake/bubbles", "타르트고슴": "waddle/hop/confetti",
+    "아이스티": "robot/wiggle/bubbles",
+}
+
+
+def parse_anim(spec):
+    """'걸음걸이/특기/효과' -> 튜플 (모르는 값은 기본값으로)."""
+    parts = str(spec or "").split("/")
+    parts += [""] * (3 - len(parts))
+    gait, move, fx = parts[:3]
+    return (gait if gait in GAITS else DEFAULT_ANIM[0], move if move in MOVES else DEFAULT_ANIM[1],
+            fx if fx in EFFECTS else DEFAULT_ANIM[2])
+
 
 USER_GROUPS_DIR = os.path.join(prod.DATA_DIR, "groups")   # 직접 등록하는 그룹 폴더
 
@@ -605,7 +730,8 @@ def load_image_chars():
     """그룹별 chars.json 의 그림 캐릭터들을 SPECIES 에 추가.
     반환: [{"id", "name", "chars": [캐릭터 이름]}] (캐릭터가 하나도 없는 그룹은 뺌).
     chars.json 은 캐릭터 목록, 또는 {"name": 그룹 이름, "chars": [...]}.
-    캐릭터: {"id"(그림 파일 이름), "name", "mbti", "desc", "hello", "lines", "speed"}"""
+    캐릭터: {"id"(그림 파일 이름), "name", "mbti", "desc", "hello", "lines", "speed",
+             "anim"("걸음걸이/특기/효과", 없으면 CHAR_ANIM 또는 기본값)}"""
     groups, seen = [], set()
     foods = list(FOODS.values())
     i = 0
@@ -632,6 +758,7 @@ def load_image_chars():
             lines = extra + [t for t in (desc, f"나는 {mbti}야!" if mbti else "") if t]
             speed = m.get("speed")
             SPECIES[name] = dict(image=path, mbti=mbti, desc=desc, coats=[{}], group=gid,
+                                 anim=parse_anim(m.get("anim") or CHAR_ANIM.get(name)),
                                  hello=str(m.get("hello") or hello), lines=lines or ["안녕!"],
                                  speed=float(speed) if isinstance(speed, (int, float))
                                  else (2.3 if mbti.startswith("E") else 1.9),
@@ -790,6 +917,40 @@ FOODS = {   # 종류: (반응, 그림)
 }
 HEART = [".RR.RR.", "RRRRRRR", "RRRRRRR", ".RRRRR.", "..RRR..", "...R..."]
 
+# 특기·걸음 효과 그림 (도트라서 투명 창에서도 가장자리가 깔끔): 이름: (그림, [색 묶음...], 배율)
+PUFF = ["..GGG..", ".GLLGG.", "GLLGGGG", "GGGGGGG", ".GGGGG.", "..GGG.."]
+LEAF = ["...GG", "..GGG", ".GGG.", "GGG..", "G...."]
+FX_ART = {
+    "note": (["...KK.", "...KKK", "...K.K", "...K..", ".KKK..", "KKKK..", ".KK..."],
+             [{"K": "#8e5bd6"}, {"K": "#e0538f"}, {"K": "#3d8be0"}], 2),
+    "spark": (["...Y...", "...Y...", "..YWY..", "YYWWWYY", "..YWY..", "...Y...", "...Y..."],
+              [{"Y": "#ffd54f", "W": "#fffbe6"}, {"Y": "#8fd3ff", "W": "#f0faff"},
+               {"Y": "#ff9ecf", "W": "#fff0f7"}], 2),
+    "bubble": ([".BBBB.", "BW...B", "BW...B", "B....B", "B....B", ".BBBB."],
+               [{"B": "#6bb8ec", "W": "#ffffff"}], 2),
+    "smoke": (PUFF, [{"G": "#9e9e9e", "L": "#cfcfcf"}], 3),
+    "steam": (PUFF, [{"G": "#d9d9d9", "L": "#f7f7f7"}], 2),
+    "dust": (PUFF, [{"G": "#b08f66", "L": "#d6bf9b"}], 2),
+    "drop": ([".B.", ".B.", "BBB", "BWB", ".B."], [{"B": "#3f9be6", "W": "#bfe6ff"}], 2),
+    "leaf": (LEAF, [{"G": "#5fb544"}, {"G": "#9bd35a"}], 2),
+    "petal": (LEAF, [{"G": "#ff9cc4"}, {"G": "#ffc8de"}, {"G": "#fff176"}], 2),
+    "flake": (["W.W.W", ".WWW.", "WWWWW", ".WWW.", "W.W.W"], [{"W": "#a9dcff"}], 2),
+    "bolt": (["..YY", ".YY.", "YYYY", ".YY.", "YY..", "Y..."], [{"Y": "#ffcf00"}], 2),
+    "flame": (["..R..", ".RR..", ".ROR.", "RYOR.", "RYYOR", ".YYO.", "..Y.."],
+              [{"R": "#e53935", "O": "#ff7043", "Y": "#ffd54f"}], 2),
+    "confetti": (["CC", "CC"], [{"C": c} for c in ("#e53935", "#ffd54f", "#4caf50", "#1e88e5",
+                                                    "#ab47bc", "#ff80ab")], 2),
+    "siren": ([".CC.", "CCCC", "CCCC", ".CC."], [{"C": "#ff3b30"}, {"C": "#2f7bff"}], 3),
+}
+
+
+def build_fx_images():
+    """{이름: [tk 그림, ...]} (색 묶음마다 하나). tk 창이 만들어진 뒤에 불러야 함."""
+    imgs = {k: [grid_image(g, pal, s) for pal in pals] for k, (g, pals, s) in FX_ART.items()}
+    imgs["star"] = [grid_image(STAR, STAR_PAL, 2)]
+    imgs["heart"] = [grid_image(HEART, FOOD_PAL, 2)]
+    return imgs
+
 # 고를 수 있는 캐릭터: 그림 캐릭터 그룹들, 하나도 없으면 예전 도트 동물 한 그룹
 CHAR_GROUPS = load_image_chars()
 IMAGE_CHARS = [n for g in CHAR_GROUPS for n in g["chars"]]
@@ -910,6 +1071,9 @@ class Pet:
         self.pending_food = False
         self.eat_t = 0
         self.hearts = []                       # [(캔버스 아이템, 남은 틱)]
+        self.gait, self.move, self.fx_kind = sp.get("anim", DEFAULT_ANIM)
+        self.fx = []                           # 효과 조각 [아이템, x, y, vx, vy, 남은 틱, 중력, 흔들림, 깜빡임]
+        self.sig_t = 0                         # 특기 동작 진행 틱
         self.win = tk.Toplevel(app.root)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
@@ -978,6 +1142,9 @@ class Pet:
         self.speed = SPECIES[self.species]["speed"] * self.speed_k * speed_x
         self.imgs = build_images(self.pils)
         self.rot_cache = {}
+        self.xf_cache = {}                              # 특기 동작용 변형 그림
+        # 떠 있는 친구(float/fly)는 기본 그림이 바닥에서 이만큼 떠 있음
+        self.base_lift = self.pils[("idle", -1)].height - self.pils[("base", -1)].height
         if getattr(self, "canvas", None):               # 이미 화면에 있으면 바로 반영
             self.canvas.config(width=self.cw, height=self.ch)
             self.last_geo = None
@@ -1239,15 +1406,17 @@ class Pet:
                 self.dir *= -1
             self.brave = random.random() < 0.3
             self.climber = random.random() < 0.6
-        elif r < 0.8:
+        elif r < 0.76:
             self.act, self.act_ticks = "idle", random.randint(30, 110)
-        elif r < 0.9:
+        elif r < 0.86:
             self.act, self.act_ticks = "sleep", random.randint(200, 500)
             if not self.app.quiet():
                 self.say("Zzz...", self.act_ticks)
-        elif self.app.quiet():                            # 집중 중엔 점프·곡예 대신 가만히
+        elif self.app.quiet():                            # 집중 중엔 점프·곡예·특기 대신 가만히
             self.act, self.act_ticks = "idle", random.randint(60, 150)
-        elif r < 0.94:
+        elif r < 0.93:
+            self.act, self.act_ticks = "siggo", 1         # 캐릭터마다 다른 특기
+        elif r < 0.96:
             self.act, self.act_ticks = "jump", 1
         else:
             self.act, self.act_ticks = "trickgo", 1      # 가끔 곡예
@@ -1272,6 +1441,8 @@ class Pet:
             self.show_levelup()
         if self.hearts:
             self.update_hearts()
+        if self.fx:
+            self.update_fx()
         if self.bubble_ticks > 0:
             self.bubble_ticks -= 1
             if self.bubble_ticks == 0:
@@ -1442,6 +1613,14 @@ class Pet:
                     self.x = nx
             fast = self.chase or self.ball
             self.set_frame("walk1" if (self.t // (3 if fast else 6)) % 2 else "walk2")
+            self.ambient_fx("walk")
+        elif self.act == "sig" and kind in ("floor", "win"):
+            self.sig_step(left_edge, right_edge)
+        elif self.act == "sig":                           # 특기가 끊겼으면 정리
+            self.end_sig()
+        elif self.act == "siggo":
+            if not self.start_sig():
+                self.act, self.act_ticks = "idle", 30
         elif self.act == "sleep":
             self.set_frame("sleep")
         elif self.act == "jump":
@@ -1469,6 +1648,7 @@ class Pet:
                     self.say(random.choice(["괜찮아!", "다시 해볼래!", "히잉..."]), 40)
         else:
             self.set_frame("blink" if self.t % 90 < 5 else "idle")
+            self.ambient_fx("idle")
             if self.app.quiet():                          # 집중 중엔 혼잣말 안 함
                 pass
             elif self.full < 25 and random.random() < 0.004:
@@ -1654,6 +1834,207 @@ class Pet:
                 o.dir = 1 if sc[0] > oc[0] else -1
                 o.act, o.act_ticks = "happy", 45
                 o.say(random.choice(["짝짝짝!", "멋지다!", "우와~", "브라보!"]), 45)
+
+    # ----- 특기 (캐릭터마다 다른 동작 + 효과)
+    SIG_TICKS = {"dash": 40, "hop": 45, "spin": 32, "roll": 36, "shake": 36, "wiggle": 40,
+                 "pulse": 40, "boing": 36, "float": 70, "bow": 40, "stretch": 40}
+
+    def start_sig(self):
+        if (self.state != "ground" or self.orient() != "floor" or self.chase or self.battle
+                or self.act in ("eat", "sleep", "trick", "dizzy", "battle", "sig")):
+            return False
+        self.act, self.act_ticks, self.sig_t = "sig", 10**6, 0
+        if not self.bubble and random.random() < 0.6:
+            self.say(self.hello, 40)
+        return True
+
+    def end_sig(self):
+        self.shown = ("", "", "")                         # 다음 set_frame 에서 원래 그림·위치로
+        self.act, self.act_ticks = "happy", 20
+        self.set_frame("happy")
+        self.gain_exp(EXP["greet"])
+
+    def sig_step(self, left_edge, right_edge):
+        """특기 한 틱: 그림을 늘이고·돌리고·띄우고, 효과를 뿌림."""
+        self.sig_t += 1
+        t, m, h = self.sig_t, self.move, self.sh
+        total = self.SIG_TICKS.get(m, 40)
+        fwd = -self.dir                                   # 앞으로 숙이는 회전 방향
+        sx = sy = 1.0
+        ang = lift = dx = 0.0
+        every = 4                                         # 효과를 몇 틱마다 뿌릴지
+        if m == "dash":                                   # 움찔 -> 돌진 -> 끼익
+            if t < 7:
+                sx, sy, ang = 1.05, 0.95, -4 * fwd
+            elif t < 28:
+                ang = 7 * fwd
+                nx = self.x + self.dir * 7
+                if left_edge <= nx <= right_edge:
+                    self.x = nx
+                every = 2
+            else:
+                ang = -5 * fwd * (total - t) / (total - 28)
+        elif m == "hop":                                  # 제자리 콩콩콩
+            p = t % 15
+            lift = math.sin(math.pi * p / 15) * h * 0.35
+            if p < 2:
+                sx, sy = 1.1, 0.88
+            every = 15
+        elif m == "spin":
+            self.show_rot("happy", round(ROT_STEPS * t / total) * self.dir)
+        elif m == "roll":                                 # 앞으로 데굴데굴
+            self.show_rot("happy", round(ROT_STEPS * t / 18) * self.dir)
+            nx = self.x + self.dir * 3.5
+            if left_edge <= nx <= right_edge:
+                self.x = nx
+        elif m == "shake":                                # 부르르
+            dx = 2 if t % 4 < 2 else -2
+            ang = 2 if t % 4 < 2 else -2
+            every = 3
+        elif m == "wiggle":                               # 좌우로 흔들흔들 춤
+            ang = 12 * math.sin(t * math.pi / 5)
+            lift = abs(math.sin(t * math.pi / 5)) * h * 0.06
+            every = 5
+        elif m == "pulse":                                # 두근두근 커졌다 작아짐 (2번)
+            sx = sy = 1 + 0.15 * abs(math.sin(t * math.pi / 20))
+            every = 6
+        elif m == "boing":                                # 띠용~ 용수철
+            k = 0.24 * math.sin(t * math.pi / 6) * math.exp(-t / 16)
+            sy, sx = 1 + k, 1 - k * 0.5
+            every = 6
+        elif m == "float":                                # 둥실 떠올랐다 내려옴
+            lift = math.sin(math.pi * t / total) * h * 0.5
+            ang = 6 * math.sin(t * math.pi / 12)
+            every = 6
+        elif m == "bow":                                  # 꾸벅 꾸벅
+            ang = 18 * math.sin(math.pi * t / 20) ** 2 * fwd
+            every = 10
+        elif m == "stretch":                              # 쭈욱 늘어났다 돌아옴
+            k = math.sin(math.pi * t / total)
+            sy, sx = 1 + 0.3 * k, 1 - 0.08 * k
+            every = 6
+        if m not in ("spin", "roll"):
+            self.show_xform(sx, sy, ang, lift, dx)
+        if t % every == 1 or every == 1:
+            self.spawn_fx(self.fx_kind, lift=lift)
+        if t >= total:
+            self.end_sig()
+
+    def show_xform(self, sx, sy, ang, lift=0.0, dx=0.0):
+        """원래 그림을 늘이고(sx, sy) 돌려서(ang, 반시계 +) 바닥에서 lift 만큼 띄워 표시."""
+        key = (self.dir, round(sx * 50), round(sy * 50), round(ang / 2))
+        img = self.xf_cache.get(key)
+        if img is None:
+            if len(self.xf_cache) > 240:
+                self.xf_cache.clear()
+            src = self.pils[("base", self.dir)]
+            pic = "image" in SPECIES[self.species]
+            w, h = src.size
+            if key[1] != 50 or key[2] != 50:
+                size = (max(1, round(w * key[1] / 50)), max(1, round(h * key[2] / 50)))
+                src = hard_alpha(src.resize(size, Image.LANCZOS)) if pic else src.resize(size)
+            if key[3]:
+                src = (smooth_rotate(src, key[3] * 2) if pic
+                       else src.rotate(key[3] * 2, resample=Image.NEAREST, expand=True))
+            img = self.xf_cache[key] = ImageTk.PhotoImage(src, master=self.canvas)
+        self.canvas.coords(self.sprite, self.cw / 2 + dx, self.ch - self.base_lift - lift)
+        self.canvas.itemconfigure(self.sprite, image=img, anchor="s")
+        self.shown = ("x", self.dir, "xf", key)
+
+    def ambient_fx(self, when):
+        """걷거나 서 있을 때 가끔 나오는 효과 (자동차 매연, 커피 김 등)."""
+        rate = self.AMBIENT.get(self.fx_kind)
+        if (not rate or rate[0] != when or self.orient() != "floor" or self.t % rate[1]
+                or random.random() > rate[2]):
+            return
+        self.spawn_fx(self.fx_kind, small=True)
+
+    # 효과: (걸을 때 walk / 서 있을 때 idle, 몇 틱마다, 확률)
+    AMBIENT = {"smoke": ("walk", 12, 0.6), "dust": ("walk", 10, 0.3), "fire": ("walk", 6, 0.3),
+               "steam": ("idle", 30, 0.5), "bubbles": ("idle", 25, 0.4), "notes": ("idle", 40, 0.3),
+               "stars": ("idle", 30, 0.35), "sparkle": ("idle", 30, 0.25), "rain": ("idle", 8, 0.5),
+               "leaves": ("idle", 50, 0.3), "petals": ("idle", 50, 0.3), "flakes": ("idle", 45, 0.3)}
+
+    def spawn_fx(self, kind, lift=0.0, small=False):
+        """효과 조각 뿌리기 (캔버스 좌표, 바닥에 선 그림 기준)."""
+        if len(self.fx) > 28 or self.orient() != "floor":
+            return
+        imgs = self.app.fx_imgs
+        cw, ch, sw, sh, d = self.cw / 2, self.ch - self.base_lift - lift, self.sw, self.sh, self.dir
+        top, n = ch - sh + self.base_lift, (1 if small else random.randint(1, 2))
+        R = random.uniform
+        parts = []        # (그림, x, y, vx, vy, 수명, 중력, 흔들림, 깜빡임)
+        for _ in range(n):
+            if kind == "smoke":
+                parts.append((imgs["smoke"][0], cw - d * sw * 0.48, ch - sh * 0.18, -d * R(0.5, 1.2),
+                              -R(0.3, 0.8), 26, 0, 0, False))
+            elif kind == "dust":
+                s = random.choice((-1, 1))
+                parts.append((imgs["dust"][0], cw + s * sw * R(0.2, 0.4), ch - 4, s * R(0.4, 1.1),
+                              -R(0.2, 0.6), 18, 0, 0, False))
+            elif kind == "fire":
+                parts.append((imgs["flame"][0], cw - d * sw * 0.5, ch - sh * R(0.15, 0.35),
+                              -d * R(1.5, 2.6), R(-0.3, 0.3), 10, 0, 0, False))
+            elif kind == "steam":
+                parts.append((imgs["steam"][0], cw + R(-0.2, 0.2) * sw, top + 4, R(-0.3, 0.3),
+                              -R(0.6, 1.0), 34, 0, 0.5, False))
+            elif kind == "notes":
+                parts.append((random.choice(imgs["note"]), cw + d * sw * R(0.2, 0.45), top + 10,
+                              R(-0.4, 0.4), -1.0, 40, 0, 0.6, False))
+            elif kind in ("sparkle", "stars", "zap"):
+                img = {"sparkle": random.choice(imgs["spark"]), "stars": imgs["star"][0],
+                       "zap": imgs["bolt"][0]}[kind]
+                parts.append((img, cw + R(-0.6, 0.6) * sw, top + R(-0.1, 0.7) * sh, 0,
+                              -0.3 if kind == "stars" else 0, 8 if kind == "zap" else 18, 0, 0, True))
+            elif kind == "bubbles":
+                parts.append((imgs["bubble"][0], cw + R(-0.4, 0.4) * sw, ch - sh * R(0.2, 0.6), 0,
+                              -R(0.7, 1.1), 40, 0, 0.6, False))
+            elif kind == "drops":
+                parts.append((imgs["drop"][0], cw + R(-0.25, 0.25) * sw, ch - sh * 0.6, R(-0.4, 0.4),
+                              0.4, 20, 0.15, 0, False))
+            elif kind == "rain":
+                parts.append((imgs["drop"][0], cw + R(-0.35, 0.35) * sw, ch - sh * 0.35, 0, 1.5,
+                              12, 0.2, 0, False))
+            elif kind in ("leaves", "petals", "flakes"):
+                img = random.choice(imgs[{"leaves": "leaf", "petals": "petal", "flakes": "flake"}[kind]])
+                parts.append((img, cw + R(-0.55, 0.55) * sw, top - 6, R(-0.5, 0.5), 0.6, 45, 0, 0.8,
+                              False))
+            elif kind == "confetti":
+                parts.append((random.choice(imgs["confetti"]), cw + R(-0.2, 0.2) * sw, top + 6,
+                              R(-2.2, 2.2), -R(2.0, 3.5), 40, 0.22, 0, False))
+            elif kind == "hearts":
+                parts.append((imgs["heart"][0], cw + R(-0.4, 0.4) * sw, top + 4, R(-0.3, 0.3), -1.2,
+                              36, 0, 0.5, False))
+            elif kind == "siren":                         # 빨강·파랑 경광등 번갈아
+                red, blue = imgs["siren"]
+                a, b = (red, blue) if (self.t // 6) % 2 else (blue, red)
+                parts.append((a, cw - sw * 0.18, top - 4, 0, 0, 6, 0, 0, False))
+                parts.append((b, cw + sw * 0.18, top - 4, 0, 0, 6, 0, 0, False))
+                break
+        for img, x, y, vx, vy, life, g, sway, blink in parts:
+            item = self.canvas.create_image(x, y, image=img)
+            self.fx.append([item, x, y, vx, vy, life, g, sway, blink, random.uniform(0, 6)])
+
+    def update_fx(self):
+        for p in self.fx[:]:
+            item, x, y, vx, vy, life, g, sway, blink, ph = p
+            life -= 1
+            if life <= 0:
+                self.canvas.delete(item)
+                self.fx.remove(p)
+                continue
+            vy += g
+            x += vx + (math.sin(life / 4 + ph) * sway if sway else 0)
+            y += vy
+            p[1], p[2], p[4], p[5] = x, y, vy, life
+            self.canvas.coords(item, x, y)
+            if blink:
+                self.canvas.itemconfigure(item, state="hidden" if life % 4 < 2 else "normal")
+
+    def clear_fx(self):
+        for p in self.fx:
+            self.canvas.delete(p[0])
+        self.fx = []
 
     # ----- 먹이
     def feed(self):
@@ -1955,6 +2336,7 @@ class Pet:
         m.add_command(label="먹이 주기", command=self.feed)
         m.add_command(label="점프!", command=self.jump)
         m.add_command(label="곡예 보여줘!", command=self.show_off)
+        m.add_command(label="특기 보여줘!", command=self.show_sig)
         m.add_command(label="잠자기", command=self.go_sleep)
         m.add_command(label="말 걸기", command=lambda: self.say(random.choice(self.lines)))
         m.add_command(label="술래잡기 하자!", command=lambda: self.app.start_chase(self))
@@ -2002,6 +2384,13 @@ class Pet:
             m.tk_popup(e.x_root, e.y_root)
         finally:
             m.grab_release()
+
+    def show_sig(self):
+        if not self.start_sig():
+            if self.state == "ground" and self.orient() != "floor":
+                self.say("여기선 못 해~", 40)
+            elif self.act != "sig":
+                self.say("지금은 바빠!", 40)
 
     def show_off(self):
         if not self.start_trick():
@@ -2453,6 +2842,7 @@ class App:
         self.heart_img = grid_image(HEART, FOOD_PAL, 3)
         self.star_imgs = (grid_image(STAR, STAR_PAL, 3), grid_image(STAR, STAR_PAL, 5))
         self.note_img = grid_image(NOTE, NOTE_PAL, 3)
+        self.fx_imgs = build_fx_images()          # 캐릭터별 특기·걸음 효과
         sm = user32.GetSystemMetrics
         self.virtual = (sm(76), sm(77), sm(76) + sm(78), sm(77) + sm(79))
         self.windows, self.z_index = [], {}
@@ -2570,6 +2960,7 @@ class App:
                                                          if p.act != "sleep"])),
             pystray.MenuItem("술래잡기 시작", act(lambda: self.start_chase())),
             pystray.MenuItem("모두 곡예!", act(lambda: [p.start_trick() for p in self.pets])),
+            pystray.MenuItem("모두 특기 자랑!", act(lambda: [p.start_sig() for p in self.pets])),
             pystray.MenuItem("한판 붙이기!", act(lambda: self.start_battle_any())),
             pystray.MenuItem("뽀모도로 타이머", pystray.Menu(
                 pystray.MenuItem(lambda i: self.pomo_status(), None, enabled=False),

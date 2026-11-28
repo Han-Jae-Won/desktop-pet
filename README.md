@@ -38,4 +38,16 @@ python build.py          # -> dist\DesktopPets.exe
 `chars.json` 은 `[{"id": "그림 파일 이름", "name": "이름", "mbti": "", "desc": "소개", "hello": "인사", "lines": ["말버릇", ...]}]`
 (`mbti`·`hello`·`lines` 는 없어도 돼요).
 
+## 캐릭터별 움직임
+캐릭터마다 **걸음걸이**·**특기**·**효과**가 달라요. 가끔 저절로 특기를 보여 주고, 오른쪽 클릭
+**특기 보여줘!** 나 트레이 **모두 특기 자랑!** 으로 볼 수도 있어요. 걷거나 서 있을 때도 효과가 가끔 나와요
+(자동차 매연, 커피 김, 구름 비 등).
+
+- 걸음걸이: waddle(뒤뚱) hop(깡충) drive(바퀴 덜덜) robot(뻣뻣) stomp(쿵쿵) inch(꼬물) sway(흔들) float(둥실) fly(날기)
+- 특기: dash(돌진) hop(콩콩) spin(빙글) roll(데굴) shake(부르르) wiggle(흔들춤) pulse(두근두근) boing(띠용) float(둥실) bow(꾸벅) stretch(쭉)
+- 효과: smoke dust fire steam notes sparkle stars bubbles drops rain leaves petals flakes zap confetti hearts siren
+
+정해 둔 값은 `pet.pyw` 의 `CHAR_ANIM` 에 있고, 직접 등록한 그룹은 `chars.json` 에
+`"anim": "hop/wiggle/notes"` 처럼 적으면 돼요.
+
 모든 기록은 `%LOCALAPPDATA%\DesktopPets` 에만 저장되고 인터넷으로 보내지 않아요.
