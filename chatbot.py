@@ -2,7 +2,7 @@
 펫 챗봇 (AI 서버 없이 PC 안에서 정해진 말만 알아들음. 인터넷은 검색·크롤링·뉴스를 시켰을 때만 씀)
 
 - 펫마다 담당 하나 (ROLES): 할 일·메모·알림·뽀모도로·일정·습관·통계·프로그램 실행·
-  구글 검색·웹 크롤링·뉴스. 자기 담당만 처리
+  구글 검색·웹 크롤링·뉴스·화면 캡처. 자기 담당만 처리
 - 화면의 펫 중 한 마리는 슈퍼 비서(SUPER): 무슨 일이든 받아 담당 펫을 불러 시키고, 친구도 부름
 - 지우기처럼 되돌릴 수 없는 일은 한 번 물어본 뒤에 함
 - Brain 은 화면을 모르는 순수한 대화 처리, ChatWindow 는 대화 창
@@ -10,10 +10,12 @@
 import ast
 import datetime as dt
 import operator
+import os
 import re
 import time
 import tkinter as tk
 
+import capture as cap
 import extras as ex
 import net
 import productivity as prod
@@ -35,6 +37,7 @@ ROLES = {
     "search": ("구글 검색", "구글에서 찾아 브라우저로 열어 드려요.", ["구글: "]),
     "crawl": ("웹 크롤링", "웹 페이지의 글을 모아 파일로 저장해요.", ["크롤링 폴더 열어줘", "크롤링: "]),
     "news": ("뉴스", "최신 뉴스 제목을 모아 드려요.", ["오늘 뉴스", "뉴스: "]),
+    "capture": ("캡처", "화면을 캡처해서 PDF나 글자로 바꿔 드려요.", ["영역 캡처", "PDF로 만들어줘", "텍스트 추출"]),
 }
 SUPER_HINTS = ["오늘 브리핑", "모두 모여!", "도움말"]
 NOUNS = {   # 담당을 알아보는 낱말
@@ -42,6 +45,7 @@ NOUNS = {   # 담당을 알아보는 낱말
     "pomo": r"뽀모도로|뽀모|집중|타이머", "timebox": r"일정|스케줄|시간표",
     "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행",
     "search": r"구글|인터넷\s*검색|웹\s*검색", "crawl": r"크롤링|크롤|스크랩", "news": r"뉴스|헤드라인",
+    "capture": r"캡처|캡쳐|스크린샷|(?:텍스트|글자)\s*(?:추출|인식)|ocr|pdf",
 }
 
 # 지우기·열기·부르기는 문장 끝에 올 때만 명령 ("예약 취소하라고 알려줘" 의 취소는 내용)
@@ -473,7 +477,8 @@ class Brain:
                 "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제 / bash: ls -la / bash 중지",
                 "search": "구글: 제주도 맛집 / 파이썬 정규식 검색해줘",
                 "crawl": "크롤링: https://example.com / 크롤링: https://example.com 5페이지 / 크롤링 폴더 열어줘 / 크롤링 중지",
-                "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘"}[role]
+                "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘",
+                "capture": "캡처 / 전체 화면 캡처 / PDF로 만들어줘 / 모두 PDF로 만들어줘 / 텍스트 추출 / 캡처 목록 / 2번 텍스트 추출 / 1번 삭제"}[role]
         return f"저는 {ROLES[role][0]} 담당이에요. {ROLES[role][1]}\n예: {more}"
 
     def briefing(self):
@@ -1087,6 +1092,66 @@ class Brain:
                 return i["title"] + (f" ({tail})" if tail else "")
             return (f"'{q}' 뉴스예요." if q else "주요 뉴스예요.") + " (구글 뉴스, '1번 열어줘'로 기사 보기)\n" + self.numbered(items, label)
         return app.start_net("뉴스", lambda stop: net.news(q), finish, self.pet, self.worker, "뉴스를 가져오는 중이에요…")
+
+    # ----- 화면 캡처 (capture.py)
+    def do_capture(self, text, plain):
+        app = self.app
+        items = cap.captures()
+
+        def label(p):
+            return os.path.splitext(os.path.basename(p))[0]
+        is_pdf = re.search(r"pdf", text, re.I)
+        is_ocr = re.search(r"ocr|(?:텍스트|글자)\s*(?:추출|인식|뽑)", text, re.I)
+        n = number(text)
+        shown = [p for p in (self.last.get("capture") or items)]
+        one = None
+        if n is not None:
+            one = shown[n - 1] if 1 <= n <= len(shown) and os.path.isfile(shown[n - 1]) else None
+            if one is None:
+                return f"{n}번 캡처가 없어요. '캡처 목록'으로 번호를 확인해 주세요."
+        if command(DEL, text) and not is_pdf and not is_ocr:
+            if one is None:
+                return "몇 번 캡처를 지울까요? '캡처 목록'을 보면 번호가 있어요."
+
+            def remove():
+                ok = ex.to_recycle_bin([one])
+                self.last.pop("capture", None)
+                app.refresh_captures()
+                return "캡처를 휴지통으로 보냈어요." if ok else "지우지 못했어요."
+            return self.ask(f"캡처 '{label(one)}'을(를) 휴지통으로 보낼까요?", remove)
+        if is_pdf or is_ocr:
+            if not items:
+                return "아직 캡처한 것이 없어요. 먼저 '캡처'라고 해 보세요."
+            if is_pdf:
+                every = re.search(r"모두|전부|전체|다\s", text)
+                paths = [one] if one else (items[::-1] if every else items[:1])
+                try:
+                    out = cap.make_pdf(paths)
+                except cap.CaptureError as e:
+                    return str(e)
+                return f"캡처 {len(paths)}장으로 PDF를 만들었어요.\n저장: {out}"
+            path, pet, worker = one or items[0], self.pet, self.worker
+
+            def done(result, why):
+                body = why or (result if result else "글자를 찾지 못했어요.")
+                head = "" if why else f"'{label(path)}'에서 뽑은 글자예요. 틀린 곳이 있을 수 있어요.\n\n" if result else ""
+                app.chat_post(pet, worker, head + body, "텍스트 추출 " + ("실패했어" if why else "끝!"), "데스크톱 펫 - 텍스트 추출")
+            return app.start_ocr(path, done)
+        if re.search(r"폴더", text):
+            return "캡처 폴더를 열었어요." if app.open_capture_folder() else "아직 캡처한 것이 없어요."
+        if one and re.search(r"열|보여", text):
+            return "캡처를 열었어요." if ex.launch(one) else "열지 못했어요."
+        if re.search(r"목록|몇", text):
+            self.last["capture"] = items[:10]
+            return (f"캡처 {len(items)}장이에요.\n" + self.numbered(items, label)) if items else "아직 캡처한 것이 없어요."
+        if re.search(r"창|열어", text):
+            app.open_window("captures")
+            return "캡처 창을 열었어요."
+        if plain:
+            return self.unknown("capture")
+        full = bool(re.search(r"전체|전부|모든\s*화면", text))
+        self.last.pop("capture", None)
+        return app.start_capture(full=full, pet=self.pet, worker=self.worker)
 
 
 # ---------------------------------------------------------------- 대화 창 --

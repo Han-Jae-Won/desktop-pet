@@ -49,6 +49,7 @@ import extras as ex
 import programs as pg
 import shell
 import net
+import capture as cap
 import chatbot as bot
 from productivity import fmt_when, fmt_minutes, parse_when  # noqa: F401 (parse_when: 테스트용)
 
@@ -2315,6 +2316,11 @@ class Pet:
             progs.add_separator()
         progs.add_command(label="프로그램 등록·편집...", command=lambda: self.app.open_window("programs"))
         m.add_cascade(label="프로그램 실행", menu=progs)
+        caps = tk.Menu(m, tearoff=0)
+        caps.add_command(label="영역 선택 캡처", command=self.app.start_capture)
+        caps.add_command(label="전체 화면 캡처", command=lambda: self.app.start_capture(full=True))
+        caps.add_command(label="캡처 목록 · PDF · 텍스트 추출...", command=lambda: self.app.open_window("captures"))
+        m.add_cascade(label="화면 캡처", menu=caps)
         m.add_command(label=f"할 일 목록... ({len(self.app.todos.pending())}개 남음)",
                       command=lambda: self.app.open_window("todo"))
         m.add_separator()
@@ -2847,6 +2853,9 @@ class App:
         # ---- 추가 생산성 (extras.py)
         self.habits = ex.HabitStore()
         self.launcher = ex.Launcher()
+        self.picker = None                 # 캡처 영역을 고르는 중
+        self.capturing = False
+        self.ocr_task = None               # 뒤에서 하는 글자 추출
         self.net_task = None               # 뒤에서 하는 크롤링·뉴스 (한 번에 하나)
         self.bash_job = None               # 대화에서 시킨 bash 명령 (한 번에 하나)
         self.programs = pg.ProgramStore()  # 실행 담당이 실행할 프로그램
@@ -2947,6 +2956,10 @@ class App:
                                        checked=lambda i, k=k: self.settings["focus_sound"] == k)
                       for k, label in prod.SOUNDS])),
             )),
+            pystray.MenuItem("화면 캡처", pystray.Menu(
+                pystray.MenuItem("영역 선택 캡처", act(self.start_capture)),
+                pystray.MenuItem("전체 화면 캡처", act(lambda: self.start_capture(full=True))),
+                pystray.MenuItem("캡처 목록 · PDF · 텍스트 추출...", act(lambda: self.open_window("captures"))))),
             pystray.MenuItem("프로그램 실행", pystray.Menu(lambda: self.program_menu_items(act))),
             pystray.MenuItem("할 일 알림", pystray.Menu(lambda: self.reminder_menu_items(act))),
             pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)",
@@ -3976,7 +3989,8 @@ class App:
                "meeting_prompt": ex.MeetingPrompt, "meeting_notes": ex.MeetingNotesWindow,
                "followup": ex.FollowupWindow, "workset": ex.WorksetWindow,
                "launcher": ex.LauncherWindow, "clip": ex.ClipWindow,
-               "downloads": ex.DownloadsWindow, "programs": pg.ProgramWindow}[kind]
+               "downloads": ex.DownloadsWindow, "programs": pg.ProgramWindow,
+               "captures": cap.CaptureWindow}[kind]
         w = self.ui_windows.get(kind)
         if w and w.alive():
             w.show()
@@ -4398,6 +4412,89 @@ class App:
 
     def open_crawl_folder(self):
         return os.path.isdir(net.CRAWL_DIR) and ex.launch(net.CRAWL_DIR)
+
+    # ----- 화면 캡처 (capture.py)
+    def start_capture(self, full=False, pet=None, worker=None):
+        """펫과 우리 창을 잠깐 숨기고 화면을 찍음. 반환: 바로 할 대답."""
+        if self.capturing:
+            return "이미 캡처하는 중이에요."
+        self.capturing = True
+        was_visible = self.visible
+        if was_visible:
+            self.set_visible(False)
+        hidden = []
+        for w in [*self.chats.values(), self.ui_windows.get("captures")]:
+            try:
+                if w and w.alive() and w.win.state() == "normal":
+                    w.win.withdraw()
+                    hidden.append(w)
+            except tk.TclError:
+                pass
+
+        def restore():
+            self.picker, self.capturing = None, False
+            if was_visible:
+                self.set_visible(True)
+            for w in hidden:
+                if w.alive():
+                    w.win.deiconify()
+
+        def done(img):
+            restore()
+            path = why = None
+            try:
+                path = cap.save_png(img) if img else None
+            except OSError as e:
+                why = f"캡처를 저장하지 못했어요: {e.strerror or e}"
+            if path:
+                self.open_window("captures").refresh(select=path)
+            text = why or (f"캡처했어요! 'PDF로 만들어줘'나 '텍스트 추출'이라고 해 보세요.\n저장: {path}" if path
+                           else "캡처를 취소했어요.")
+            if pet:
+                self.chat_post(pet, worker, text, "캡처 실패!" if why else "캡처 끝!" if path else "캡처 취소!", "데스크톱 펫 - 캡처")
+            elif why:
+                self.notify(why, "데스크톱 펫 - 캡처")
+
+        def shoot():
+            if self.closed:
+                return
+            try:
+                shot, origin = cap.grab_screen()
+                if full:
+                    done(shot)
+                else:
+                    self.picker = cap.RegionPicker(self.root, shot, origin, done)
+            except Exception as e:
+                traceback.print_exc()
+                restore()
+                why = str(e) if isinstance(e, cap.CaptureError) else "화면을 캡처하지 못했어요."
+                if pet:
+                    self.chat_post(pet, worker, why, "캡처 실패!", "데스크톱 펫 - 캡처")
+                else:
+                    self.notify(why, "데스크톱 펫 - 캡처")
+        self.root.update_idletasks()
+        self.root.after(350, shoot)                   # 숨긴 창이 화면에서 사라질 시간
+        return "화면 전체를 캡처할게요." if full else "캡처할 영역을 끌어서 골라 주세요. (Esc 취소)"
+
+    def start_ocr(self, path, callback):
+        """path 의 글자를 뒤에서 뽑아 callback(글자, 문제). 반환: 바로 할 대답."""
+        if self.ocr_task:
+            return "아직 다른 글자를 뽑는 중이에요. 끝나면 다시 말해 주세요."
+
+        def finish(task, result, why):
+            self.ocr_task = None
+            callback(result, why)
+        self.ocr_task = net.Task("텍스트 추출", lambda stop: cap.ocr(path),
+                                 lambda task, result, why: self.tasks.put(lambda: finish(task, result, why)))
+        return "글자를 뽑는 중이에요…"
+
+    def open_capture_folder(self):
+        return os.path.isdir(cap.DIR) and ex.launch(cap.DIR)
+
+    def refresh_captures(self):
+        w = self.ui_windows.get("captures")
+        if w and w.alive():
+            w.refresh()
 
     def after_program_change(self):
         self.tray.update_menu()
