@@ -15,6 +15,7 @@ import tkinter as tk
 
 import extras as ex
 import productivity as prod
+import shell
 from productivity import DAY_NAMES, FONT, SMALL, Window, fmt_when, parse_due, parse_when, today_str
 
 SUPER = "super"
@@ -28,7 +29,7 @@ ROLES = {
     "timebox": ("일정", "오늘 시간표를 관리해요.", ["오늘 일정", "15시에 회의 1시간 일정 추가"]),
     "habit": ("습관", "매일 하는 습관을 챙겨요.", ["습관 목록", "습관 추가: "]),
     "stats": ("통계", "집중 기록과 통계를 알려 드려요.", ["오늘 통계", "이번 주 통계"]),
-    "run": ("실행", "등록해 둔 프로그램을 실행해요.", ["프로그램 목록", "프로그램 등록"]),
+    "run": ("실행", "등록해 둔 프로그램과 bash 명령을 실행해요.", ["프로그램 목록", "프로그램 등록", "bash: "]),
 }
 SUPER_HINTS = ["오늘 브리핑", "모두 모여!", "도움말"]
 NOUNS = {   # 담당을 알아보는 낱말
@@ -171,6 +172,25 @@ def target(text, noun):
     return re.sub(r"(?<=\S\S)(?:을|를)$", "", s)
 
 
+def bash_command(text):
+    """'bash: ls -la', 'bash ls', '$ ls', 'ls -la bash로 실행해줘' -> 명령. bash 얘기가 아니면 None, 명령이 비면 ''."""
+    t = text.strip()
+    m = re.match(r"(?:bash|배시|배쉬)\s*(?:명령어?)?\s*(?:실행)?\s*[:：]\s*(.*)", t, re.I | re.S) or \
+        re.match(r"\$\s+(.+)", t, re.S)
+    if m:
+        return m.group(1).strip()
+    m = re.match(r"(.+?)\s*(?:을|를)?\s+(?:bash|배시|배쉬)(?:로|에서)\s*실행\S*(?:\s+(?:해|줘|주세요)\S*)*\s*$", t, re.I | re.S)
+    if m:
+        return m.group(1).strip()
+    if re.fullmatch(r"(?:bash|배시|배쉬)(?:\s*명령어?)?(?:를|을)?(?:\s*실행\S*)?(?:\s*(?:해|줘|주세요)\S*)*", t, re.I):
+        return ""
+    m = re.match(r"bash\s+(.+)", t, re.S)          # 'bash a.sh', 'bash -c ..' 는 그대로 bash 의 인자
+    if m:
+        c = m.group(1).strip()
+        return "bash " + c if re.match(r"-\w|\S+\.sh(?:\s|$)", c) else c
+    return None
+
+
 def josa(text):
     """'우유을(를)' -> '우유를' (앞 글자의 받침을 보고 고름)"""
     pairs = {"을(를)": "을를", "은(는)": "은는", "이(가)": "이가", "와(과)": "과와", "과(와)": "과와"}
@@ -262,7 +282,36 @@ class Brain:
     # ----- 들어온 말
     def handle(self, text, role, pet=None):
         """반환: [(말한 펫 또는 None(=대화 중인 펫), 글)]"""
+        cmd = bash_command(text)
+        stop = re.fullmatch(r"\s*(?:bash|배시|배쉬|명령어?)(?:을|를)?\s*(?:중지|그만|멈춰|취소)\S*(?:\s*(?:해|줘|주세요)\S*)*\s*", text, re.I)
+        if cmd is not None or stop:
+            self.pending = None
+            return [(who, josa(answer)) for who, answer in self.bash(cmd, bool(stop), role, pet)]
         return [(who, josa(answer)) for who, answer in self.answer(text, role, pet)]
+
+    # ----- bash 명령 (실행 담당·슈퍼 비서)
+    def bash(self, cmd, stop, role, pet):
+        app = self.app
+        if role not in (SUPER, "run"):
+            boss = app.super_pet()
+            return [(None, "bash 명령은 실행 담당 일이에요." + (f" 슈퍼 비서 {boss.species}에게 말해 주세요!" if boss else ""))]
+        self.recent = "run"
+        if stop:
+            return [(None, "명령을 멈출게요." if app.stop_bash() else "지금 돌고 있는 명령이 없어요.")]
+        if not cmd:
+            return [(None, "어떤 명령을 실행할까요? 예: bash: ls -la")]
+        worker = app.role_pet("run") if role == SUPER else None
+        worker = worker if worker is not pet else None
+
+        def go():
+            return app.start_bash(cmd, pet, worker)
+        if shell.RISKY.search(cmd):
+            return [(None, self.ask(f"이 명령을 실행할까요? 파일을 바꾸거나 되돌리기 어려울 수 있어요.\n$ {cmd}\n", go))]
+        answer = go()
+        if worker:
+            worker.come_to(pet, "명령 실행할게!")
+            return [(None, f"실행 담당 {worker.species}을(를) 불렀어요!"), (worker, answer)]
+        return [(None, answer)]
 
     def answer(self, text, role, pet):
         text = " ".join(text.split()) if "\n" not in text else text.strip()
@@ -402,7 +451,7 @@ class Brain:
                 "timebox": "오늘 일정 / 15시에 회의 1시간 일정 추가 / 1번 삭제 / 일정 창 열어줘",
                 "habit": "습관 목록 / 습관 추가: 물 마시기 / 1번 완료 / 1번 삭제",
                 "stats": "오늘 통계 / 이번 주 통계 / 통계 창 열어줘",
-                "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제"}[role]
+                "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제 / bash: ls -la / bash 중지"}[role]
         return f"저는 {ROLES[role][0]} 담당이에요. {ROLES[role][1]}\n예: {more}"
 
     def briefing(self):

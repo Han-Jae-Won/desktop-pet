@@ -11,10 +11,11 @@ import traceback
 from tkinter import filedialog, messagebox
 
 import productivity as prod
+import shell
 from productivity import BOLD, FONT, SMALL, Window, load_json, save_json
 
 PROGRAMS_FILE = os.path.join(prod.DATA_DIR, "programs.json")
-FILE_TYPES = [("프로그램", "*.exe *.lnk *.bat *.cmd *.msc *.url"), ("모든 파일", "*.*")]
+FILE_TYPES = [("프로그램", "*.exe *.lnk *.bat *.cmd *.sh *.msc *.url"), ("모든 파일", "*.*")]
 ERROR_CANCELLED = 1223                           # 관리자 권한 창에서 '아니요'
 
 
@@ -97,6 +98,9 @@ class ProgramStore:
         path = real_path(it["path"])
         if not os.path.isfile(path):
             return f"'{it['name']}' 파일을 찾을 수 없어요. 위치가 바뀌었다면 등록 창에서 고쳐 주세요: {path}"
+        if path.lower().endswith(".sh"):           # 셸 스크립트는 Git Bash 로 (새 콘솔 창)
+            why = shell.run_script(path, it["args"])
+            return f"'{it['name']}': {why}" if why else None
         try:
             os.startfile(path, "open", it["args"], os.path.dirname(path))
             return None

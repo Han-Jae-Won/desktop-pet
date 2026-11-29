@@ -47,6 +47,7 @@ from PIL import Image, ImageDraw, ImageTk
 import productivity as prod
 import extras as ex
 import programs as pg
+import shell
 import chatbot as bot
 from productivity import fmt_when, fmt_minutes, parse_when  # noqa: F401 (parse_when: 테스트용)
 
@@ -2844,6 +2845,7 @@ class App:
         # ---- 추가 생산성 (extras.py)
         self.habits = ex.HabitStore()
         self.launcher = ex.Launcher()
+        self.bash_job = None               # 대화에서 시킨 bash 명령 (한 번에 하나)
         self.programs = pg.ProgramStore()  # 실행 담당이 실행할 프로그램
         self.clip = ex.Clipboard(self)
         self.meeting_rec, self.meeting_done = {}, {}
@@ -4318,6 +4320,44 @@ class App:
             self.notify(why, "데스크톱 펫 - 프로그램 실행")
         return why
 
+    # ----- bash 명령 (shell.py)
+    def start_bash(self, cmd, pet, worker=None):
+        """bash 명령을 뒤에서 실행하고 끝나면 그 대화에 출력을 적음. 반환: 바로 할 대답."""
+        if self.bash_job:
+            return f"아직 다른 명령이 돌고 있어요: {self.bash_job.command}\n'bash 중지'라고 하면 멈춰요."
+        try:
+            # 작업 스레드에서 끝나므로 tk 스레드로 넘김
+            self.bash_job = shell.Job(cmd, lambda job: self.tasks.put(lambda: self.bash_done(job, pet, worker)))
+        except OSError as e:
+            return str(e) if isinstance(e, FileNotFoundError) else f"bash를 실행하지 못했어요: {e.strerror or e}"
+        return f"실행 중이에요… (최대 {shell.TIMEOUT}초, 'bash 중지'로 멈춤)"
+
+    def stop_bash(self):
+        job = self.bash_job
+        if job:
+            threading.Thread(target=job.kill, daemon=True).start()
+        return bool(job)
+
+    def bash_done(self, job, pet, worker=None):
+        if self.bash_job is job:
+            self.bash_job = None
+        ok = job.code == 0 and not job.why
+        if pet not in self.pets:                      # 캐릭터가 바뀌었으면 같은 대화를 이어받은 펫에게
+            pet = next((p for p in self.pets if p.chat_log is pet.chat_log), None)
+        if not pet:
+            self.notify(("명령이 끝났어요: " if ok else "명령이 실패했거나 멈췄어요: ") + job.command[:80], "데스크톱 펫 - bash")
+            return
+        who = worker if worker in self.pets else pet
+        pet.chat_log.append((who.species, job.report()))
+        del pet.chat_log[:-200]
+        who.say("명령 끝! 결과를 대화 창에 적었어" if ok else "명령이 실패했거나 멈췄어", 90)
+        w = self.chats.get(pet)
+        if w and w.alive():
+            w.refresh()
+        else:
+            self.notify(f"명령이 {'끝났어요' if ok else '실패했거나 멈췄어요'}. {pet.species} 대화 창에서 결과를 볼 수 있어요.",
+                        "데스크톱 펫 - bash")
+
     def after_program_change(self):
         self.tray.update_menu()
         w = self.ui_windows.get("programs")
@@ -4876,6 +4916,8 @@ class App:
     def quit(self):
         self.save()
         self.stats.save(force=True)
+        if self.bash_job:
+            self.bash_job.kill()
         self.stop_hotkeys()
         try:
             winsound.PlaySound(None, 0)                 # 배경음 끄기
