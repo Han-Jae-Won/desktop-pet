@@ -48,6 +48,7 @@ import productivity as prod
 import extras as ex
 import programs as pg
 import shell
+import net
 import chatbot as bot
 from productivity import fmt_when, fmt_minutes, parse_when  # noqa: F401 (parse_when: 테스트용)
 
@@ -826,6 +827,7 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "workday_last": "",        # 마지막으로 하루 요약을 알려 준 날짜
                     "pet_count": 3,            # 화면에 나오는 캐릭터 수
                     "char_group": "",          # 고른 캐릭터 그룹 id ("" = 첫 그룹, "all" = 모두 섞기)
+                    "net_on": True,            # 검색·크롤링·뉴스 펫이 시켰을 때 인터넷을 씀
                     "role_tips": True,         # 맡은 일을 풍선 도움말로 번갈아 보여 주기
                     "battle_on": True,         # 친구끼리 부딪히면 가끔 한판 승부
                     "meeting_on": True,        # 1. 카메라·마이크를 쓰면 회의 중
@@ -2845,6 +2847,7 @@ class App:
         # ---- 추가 생산성 (extras.py)
         self.habits = ex.HabitStore()
         self.launcher = ex.Launcher()
+        self.net_task = None               # 뒤에서 하는 크롤링·뉴스 (한 번에 하나)
         self.bash_job = None               # 대화에서 시킨 bash 명령 (한 번에 하나)
         self.programs = pg.ProgramStore()  # 실행 담당이 실행할 프로그램
         self.clip = ex.Clipboard(self)
@@ -2982,6 +2985,8 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("설정", pystray.Menu(
                 pystray.MenuItem("생산성 설정...", act(lambda: self.open_window("settings"))),
+                pystray.MenuItem("인터넷 기능 (검색·크롤링·뉴스)", act(lambda: self.toggle("net_on")),
+                                 checked=lambda i: self.settings["net_on"]),
                 pystray.MenuItem("맡은 일 풍선 도움말", act(lambda: self.toggle("role_tips")),
                                  checked=lambda i: self.settings["role_tips"]),
                 pystray.MenuItem("친구끼리 부딪히면 싸우기", act(lambda: self.toggle("battle_on")),
@@ -3073,6 +3078,8 @@ class App:
             self.enter_quiet()
         if key == "clip_on" and not self.settings[key]:
             self.clip.clear()
+        if key == "net_on" and not self.settings[key]:
+            self.stop_net()
         self.tray.update_menu()
 
     # ----- 1. 전체 화면이면 숨기기
@@ -4342,21 +4349,55 @@ class App:
         if self.bash_job is job:
             self.bash_job = None
         ok = job.code == 0 and not job.why
+        self.chat_post(pet, worker, job.report(), "명령 끝!" if ok else "명령이 실패했거나 멈췄어",
+                       "데스크톱 펫 - bash")
+
+    def chat_post(self, pet, worker, text, short, title):
+        """뒤에서 하던 일의 결과를 그 대화에 적음 (대화 창이 닫혀 있으면 트레이로 알림)."""
         if pet not in self.pets:                      # 캐릭터가 바뀌었으면 같은 대화를 이어받은 펫에게
             pet = next((p for p in self.pets if p.chat_log is pet.chat_log), None)
         if not pet:
-            self.notify(("명령이 끝났어요: " if ok else "명령이 실패했거나 멈췄어요: ") + job.command[:80], "데스크톱 펫 - bash")
+            self.notify(short, title)
             return
         who = worker if worker in self.pets else pet
-        pet.chat_log.append((who.species, job.report()))
+        pet.chat_log.append((who.species, text))
         del pet.chat_log[:-200]
-        who.say("명령 끝! 결과를 대화 창에 적었어" if ok else "명령이 실패했거나 멈췄어", 90)
+        who.say(short + " 결과는 대화 창에!", 90)
         w = self.chats.get(pet)
         if w and w.alive():
             w.refresh()
         else:
-            self.notify(f"명령이 {'끝났어요' if ok else '실패했거나 멈췄어요'}. {pet.species} 대화 창에서 결과를 볼 수 있어요.",
-                        "데스크톱 펫 - bash")
+            self.notify(f"{short} {pet.species} 대화 창에서 볼 수 있어요.", title)
+
+    # ----- 인터넷 (net.py)
+    def start_net(self, label, work, finish, pet, worker, answer):
+        """work 를 뒤에서 하고 finish(결과, 문제) 의 글을 대화에 적음. 반환: 바로 할 대답."""
+        if self.net_task:
+            return f"아직 {self.net_task.label} 중이에요. 끝나면 다시 말해 주세요."
+
+        def done(task, result, why):                  # 작업 스레드 -> tk 스레드
+            self.tasks.put(lambda: self.net_done(task, result, why, finish, pet, worker))
+        self.net_task = net.Task(label, work, done)
+        return answer
+
+    def net_done(self, task, result, why, finish, pet, worker):
+        if self.net_task is task:
+            self.net_task = None
+        stopped = task.stop.is_set()
+        try:
+            text = ("멈췄어요.\n" if stopped else "") + finish(result, why)
+        except OSError as e:
+            text, why = f"파일로 저장하지 못했어요: {e.strerror or e}", "save"
+        self.chat_post(pet, worker, text, f"{task.label} " + ("멈췄어" if stopped else "실패했어" if why else "끝!"),
+                       f"데스크톱 펫 - {task.label}")
+
+    def stop_net(self):
+        if self.net_task:
+            self.net_task.stop.set()
+        return bool(self.net_task)
+
+    def open_crawl_folder(self):
+        return os.path.isdir(net.CRAWL_DIR) and ex.launch(net.CRAWL_DIR)
 
     def after_program_change(self):
         self.tray.update_menu()
@@ -4918,6 +4959,7 @@ class App:
         self.stats.save(force=True)
         if self.bash_job:
             self.bash_job.kill()
+        self.stop_net()
         self.stop_hotkeys()
         try:
             winsound.PlaySound(None, 0)                 # 배경음 끄기

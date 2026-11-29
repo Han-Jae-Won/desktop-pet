@@ -1,7 +1,8 @@
 """
-펫 챗봇 (오프라인: 인터넷을 쓰지 않고 정해진 말만 알아들음)
+펫 챗봇 (AI 서버 없이 PC 안에서 정해진 말만 알아들음. 인터넷은 검색·크롤링·뉴스를 시켰을 때만 씀)
 
-- 펫마다 담당 하나 (ROLES): 할 일·메모·알림·뽀모도로·일정·습관·통계·프로그램 실행. 자기 담당만 처리
+- 펫마다 담당 하나 (ROLES): 할 일·메모·알림·뽀모도로·일정·습관·통계·프로그램 실행·
+  구글 검색·웹 크롤링·뉴스. 자기 담당만 처리
 - 화면의 펫 중 한 마리는 슈퍼 비서(SUPER): 무슨 일이든 받아 담당 펫을 불러 시키고, 친구도 부름
 - 지우기처럼 되돌릴 수 없는 일은 한 번 물어본 뒤에 함
 - Brain 은 화면을 모르는 순수한 대화 처리, ChatWindow 는 대화 창
@@ -14,6 +15,7 @@ import time
 import tkinter as tk
 
 import extras as ex
+import net
 import productivity as prod
 import shell
 from productivity import DAY_NAMES, FONT, SMALL, Window, fmt_when, parse_due, parse_when, today_str
@@ -30,12 +32,16 @@ ROLES = {
     "habit": ("습관", "매일 하는 습관을 챙겨요.", ["습관 목록", "습관 추가: "]),
     "stats": ("통계", "집중 기록과 통계를 알려 드려요.", ["오늘 통계", "이번 주 통계"]),
     "run": ("실행", "등록해 둔 프로그램과 bash 명령을 실행해요.", ["프로그램 목록", "프로그램 등록", "bash: "]),
+    "search": ("구글 검색", "구글에서 찾아 브라우저로 열어 드려요.", ["구글: "]),
+    "crawl": ("웹 크롤링", "웹 페이지의 글을 모아 파일로 저장해요.", ["크롤링 폴더 열어줘", "크롤링: "]),
+    "news": ("뉴스", "최신 뉴스 제목을 모아 드려요.", ["오늘 뉴스", "뉴스: "]),
 }
 SUPER_HINTS = ["오늘 브리핑", "모두 모여!", "도움말"]
 NOUNS = {   # 담당을 알아보는 낱말
     "todo": r"할\s?일|투두|todo", "memo": r"메모", "reminder": r"알림|리마인더",
     "pomo": r"뽀모도로|뽀모|집중|타이머", "timebox": r"일정|스케줄|시간표",
     "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행",
+    "search": r"구글|인터넷\s*검색|웹\s*검색", "crawl": r"크롤링|크롤|스크랩", "news": r"뉴스|헤드라인",
 }
 
 # 지우기·열기·부르기는 문장 끝에 올 때만 명령 ("예약 취소하라고 알려줘" 의 취소는 내용)
@@ -56,6 +62,9 @@ CALL = re.compile(r"(?:불러|호출|와\s?봐|이리\s?와|데려와|모여|집
 ANY_NOUN = "|".join(NOUNS.values())
 LEAD = re.compile(r"\s*(?:" + ANY_NOUN + r")(?:[가-힣\s]{0,8}?[:：]"
                   r"|(?:에다가|에다|에|으로|로|을|를)?\s*(?:추가|등록|저장)\s+\S)", re.I)
+
+SEARCH_END = re.compile(r"(?:^|\s)검색" + TAIL)
+URL = re.compile(r"https?://\S+|(?<![\w@.])(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:/\S*)?", re.I | re.A)
 
 # ---------------------------------------------------------------- 날짜·시각 --
 CLOCK = r"(?:(?:오전|오후|아침|저녁|밤|낮|새벽)\s*)?(?:\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!\s*간)(?:\s*\d{1,2}\s*분|\s*반)?)"
@@ -278,10 +287,12 @@ class Brain:
         self.last = {}                           # 담당 -> 마지막 목록에 보여 준 것들 (번호로 고르기)
         self.pending = None                      # '네'를 기다리는 일
         self.recent = None                       # 마지막으로 처리한 담당
+        self.pet = self.worker = None
 
     # ----- 들어온 말
     def handle(self, text, role, pet=None):
         """반환: [(말한 펫 또는 None(=대화 중인 펫), 글)]"""
+        self.pet, self.worker = pet, None        # 뒤에서 하는 일의 결과를 적을 곳
         cmd = bash_command(text)
         stop = re.fullmatch(r"\s*(?:bash|배시|배쉬|명령어?)(?:을|를)?\s*(?:중지|그만|멈춰|취소)\S*(?:\s*(?:해|줘|주세요)\S*)*\s*", text, re.I)
         if cmd is not None or stop:
@@ -336,7 +347,12 @@ class Brain:
         if role == "run" and not is_add(text) and any(
                 i["name"].casefold() == text.casefold() for i in self.app.programs.items):
             return "run"                         # 실행 담당에게 이름만
-        return detect(text)
+        if URL.search(text) and re.search(NOUNS["crawl"], text) and not is_add(text):
+            return "crawl"                       # 주소 안의 낱말(todo 등)에 끌려가지 않게
+        want = detect(text)
+        if want is None and role in (None, "search") and command(SEARCH_END, text):
+            return "search"                      # '날씨 검색해줘' (메모 담당에게는 메모 찾기)
+        return want
 
     def specialist(self, text, role):
         small = self.small_talk(text)
@@ -377,6 +393,7 @@ class Brain:
     def delegate(self, role, text, pet):
         """담당 펫을 불러 시킴. 화면에 없으면 슈퍼 비서가 직접."""
         worker = self.app.role_pet(role)
+        self.worker = worker if worker is not pet else None
         answer = self.run(role, text)
         if worker and worker is not pet:
             worker.come_to(pet, josa(answer))
@@ -404,6 +421,8 @@ class Brain:
             here.come_to(pet)
             return f"{name}을(를) 불렀어요! ({app.role_label(here)})"
         role = next((r for r, pat in NOUNS.items() if re.search(pat, text, re.I)), None)
+        if role is None and re.search(r"검색", text):
+            role = "search"
         if role:
             here = app.role_pet(role) or app.summon(role=role)
             if not here:
@@ -451,7 +470,10 @@ class Brain:
                 "timebox": "오늘 일정 / 15시에 회의 1시간 일정 추가 / 1번 삭제 / 일정 창 열어줘",
                 "habit": "습관 목록 / 습관 추가: 물 마시기 / 1번 완료 / 1번 삭제",
                 "stats": "오늘 통계 / 이번 주 통계 / 통계 창 열어줘",
-                "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제 / bash: ls -la / bash 중지"}[role]
+                "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제 / bash: ls -la / bash 중지",
+                "search": "구글: 제주도 맛집 / 파이썬 정규식 검색해줘",
+                "crawl": "크롤링: https://example.com / 크롤링: https://example.com 5페이지 / 크롤링 폴더 열어줘 / 크롤링 중지",
+                "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘"}[role]
         return f"저는 {ROLES[role][0]} 담당이에요. {ROLES[role][1]}\n예: {more}"
 
     def briefing(self):
@@ -952,6 +974,119 @@ class Brain:
         app.programs.add(name, path)
         app.after_program_change()
         return f"'{name}'을(를) 등록했어요. '{name} 실행'이라고 말해 주세요."
+
+    # ----- 인터넷 (net.py): 시켰을 때만
+    NET_OFF = "인터넷 기능이 꺼져 있어요. 트레이 '설정 > 인터넷 기능'에서 켜 주세요."
+
+    def net_stop(self, text):
+        if re.search(r"(?:중지|그만|멈춰|취소)" + TAIL, text) and not re.search(r"[:：]", text):
+            return "멈출게요." if self.app.stop_net() else "지금 하고 있는 일이 없어요."
+        return None
+
+    def do_search(self, text, plain):
+        m = re.match(r"\s*(?:구글|인터넷|웹)?\s*(?:검색)?\s*[:：]\s*(.*)", text, re.S)
+        if m:
+            q = m.group(1).strip()
+        else:
+            q = re.sub(r"(?:구글|인터넷|웹)(?:에서|으로|로|에)?(?=\s|$|검색)", " ", text)
+            q = re.sub(r"(?:^|\s)(?:검색|찾아)" + TAIL, " ", q)
+            q = " ".join(q.split())
+            q = re.sub(r"(?<=\S\S)(?:을|를)$", "", q)
+        if not q:
+            return "무엇을 검색할까요? 예: 구글: 제주도 맛집"
+        if plain:
+            return self.ask(f"구글에서 '{self.short(q)}'을(를) 검색할까요?", lambda: self.google(q))
+        return self.google(q)
+
+    def google(self, q):
+        if not self.app.settings["net_on"]:
+            return self.NET_OFF
+        if len(q) > 300:
+            return "검색어는 300자까지예요."
+        return (f"구글에서 '{self.short(q, 50)}'을(를) 검색해 브라우저로 열었어요." if net.open_url(net.search_url(q))
+                else "브라우저를 열지 못했어요.")
+
+    def do_crawl(self, text, plain):
+        app = self.app
+        m = URL.search(text)
+        if not m:
+            stop = self.net_stop(text)
+            if stop:
+                return stop
+            if re.search(r"폴더|저장", text):
+                return "크롤링한 글을 모은 폴더를 열었어요." if app.open_crawl_folder() else "아직 크롤링한 것이 없어요."
+            return "어떤 페이지를 모을까요? 예: 크롤링: https://example.com 5페이지"
+        if not app.settings["net_on"]:
+            return self.NET_OFF
+        url = re.sub(r"(?<=[\x21-\x7e])(?:을|를|에서|의|로)$", "", m.group(0)).rstrip(".,;'\"”’)")
+        if not re.match(r"https?://", url, re.I):
+            url = "https://" + url
+        rest = text[:m.start()] + " " + text[m.end():]
+        n = re.search(r"(\d+)\s*(?:페이지|쪽|장)", rest)
+        pages = int(n.group(1)) if n else 1
+        if not 1 <= pages <= net.MAX_PAGES:
+            return f"한 번에 1~{net.MAX_PAGES}페이지까지 모을 수 있어요."
+        try:
+            net.safe_url(url)
+        except net.NetError as e:
+            return str(e)
+
+        def finish(result, why):
+            if why:
+                return f"{url}\n{why}"
+            found, skipped = result
+            if not found:
+                return f"{url}\n모은 글이 없어요." + (f" ({skipped[0]})" if skipped else "")
+            path = net.save_crawl(found)
+            p = found[0]
+            head = f"'{p['title']}' 등 {len(found)}페이지를 모았어요." if len(found) > 1 else f"'{p['title']}'을 모았어요."
+            body = p["text"][:600] + ("…" if len(p["text"]) > 600 else "")
+            return (f"{head} 글 {sum(len(x['text']) for x in found):,}자, 링크 {len(p['links'])}개\n\n{body}\n\n저장: {path}"
+                    + (f"\n건너뜀 {len(skipped)}개: {skipped[0]}" if skipped else ""))
+        return app.start_net("크롤링", lambda stop: net.crawl(url, pages, stop), finish, self.pet, self.worker,
+                             f"{url} 모으는 중이에요…" + (f" (최대 {pages}페이지, '크롤링 중지'로 멈춤)" if pages > 1 else ""))
+
+    def do_news(self, text, plain):
+        app = self.app
+        colon = re.match(r"\s*뉴스\s*[:：]\s*(.*)", text, re.S)
+        n = None if colon else number(text)
+        if n is not None and (re.search(r"열|보여|읽|자세", text) or re.fullmatch(r"(?:뉴스\s*)?\d+\s*번", text.strip())):
+            shown = self.last.get("news") or []
+            if not 1 <= n <= len(shown):
+                return f"{n}번 뉴스가 없어요. 먼저 '오늘 뉴스'라고 해 보세요."
+            if not app.settings["net_on"]:
+                return self.NET_OFF
+            return f"'{self.short(shown[n - 1]['title'], 50)}' 기사를 브라우저로 열었어요." \
+                if net.open_url(shown[n - 1]["url"]) else "브라우저를 열지 못했어요."
+        if not colon:
+            stop = self.net_stop(text)
+            if stop:
+                return stop
+        if plain and not re.search(r"오늘|최신|알려|보여|검색|찾", text):
+            return self.unknown("news")
+        if not app.settings["net_on"]:
+            return self.NET_OFF
+        if colon:
+            q = colon.group(1).strip()
+        else:
+            q = re.sub(r"(?:^|\s)(?:알려|보여|검색|찾아|읽어|가져|모아|들려|뭐|있어)" + TAIL, " ", text)
+            q = re.sub(r"(?:뉴스|헤드라인)(?:를|을|는|은|좀|에서)?(?=\s|$|[?!.])|(?:^|\s)(?:오늘|최신|주요|지금|요즘|목록|좀)(?:의)?(?=\s|$)", " ", q)
+            q = " ".join(q.split()).strip("?!. ")
+        if len(q) > 100:
+            return "뉴스 검색어는 100자까지예요."
+
+        def finish(items, why):
+            if why:
+                return f"뉴스를 가져오지 못했어요. {why}"
+            self.last["news"], self.recent = items, "news"
+            if not items:
+                return f"'{q}' 뉴스를 찾지 못했어요." if q else "뉴스를 찾지 못했어요."
+
+            def label(i):
+                tail = ", ".join(x for x in (i["source"], net.ago(i["when"])) if x)
+                return i["title"] + (f" ({tail})" if tail else "")
+            return (f"'{q}' 뉴스예요." if q else "주요 뉴스예요.") + " (구글 뉴스, '1번 열어줘'로 기사 보기)\n" + self.numbered(items, label)
+        return app.start_net("뉴스", lambda stop: net.news(q), finish, self.pet, self.worker, "뉴스를 가져오는 중이에요…")
 
 
 # ---------------------------------------------------------------- 대화 창 --
