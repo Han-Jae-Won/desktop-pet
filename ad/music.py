@@ -1,8 +1,8 @@
 """
 광고 영상용 배경음악 + 효과음 (직접 작곡·합성, 외부 음원 없음).
 
-- 곡: 120 BPM, C장조, C-G-Am-F 진행, 벨 멜로디 + 플럭 아르페지오 + 베이스 + 드럼 (21초)
-- 효과음: 영상 장면 타이밍(make_ad.py 의 장면 길이)에 맞춘 착지·말풍선·클릭·냠냠·레벨업·
+- 곡: 120 BPM, C장조, C-G-Am-F 진행, 벨 멜로디 + 플럭 아르페지오 + 베이스 + 드럼 (17초)
+- 효과음: 영상 장면 타이밍(make_ad.py 의 장면 길이)에 맞춘 착지·말풍선·
          펀치·승리·장면 전환·마무리 소리
 
 사용: python ad/music.py  -> ad/bgm.wav (44.1kHz 스테레오)
@@ -14,14 +14,14 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SR = 44100
-LENGTH = 21.0
+LENGTH = 17.0
 BPM = 120
 BEAT = 60 / BPM                      # 0.5초
 BAR = BEAT * 4                       # 2초
 FPS = 30
 # make_ad.py 의 장면 길이(프레임) — 장면 시작 시각 계산용
-SCENE_FRAMES = [90, 105, 105, 105, 135, 90]
-SCENE_START = np.cumsum([0] + SCENE_FRAMES[:-1]) / FPS     # [0, 3, 6.5, 10, 13.5, 18]
+SCENE_FRAMES = [90, 105, 105, 120, 90]
+SCENE_START = np.cumsum([0] + SCENE_FRAMES[:-1]) / FPS     # [0, 3, 6.5, 10, 14]
 
 rng = np.random.default_rng(3)
 
@@ -110,24 +110,6 @@ def sfx_boing():
     return np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t / 0.1)
 
 
-def sfx_click():
-    t = t_axis(0.03)
-    return rng.uniform(-1, 1, len(t)) * np.exp(-t / 0.004) * 0.8 + sweep(2200, 1800, 0.03, 0.008) * 0.5
-
-
-def sfx_nyam():
-    return sweep(760, 480, 0.08, 0.04) * 0.9
-
-
-def sfx_chime():
-    out = np.zeros(int(0.9 * SR))
-    for k, m in enumerate((84, 88, 91, 96)):            # C6 E6 G6 C7
-        b = bell(hz(m), 0.7, 0.25)
-        i = int(k * 0.07 * SR)
-        out[i:i + len(b)] += b[: len(out) - i]
-    return out * 0.6
-
-
 def sfx_punch():
     t = t_axis(0.18)
     noise = rng.uniform(-1, 1, len(t))
@@ -166,7 +148,7 @@ def sfx_tada():
 # ---------------------------------------------------------------- 작곡
 CHORDS = {"C": (48, [60, 64, 67]), "G": (43, [59, 62, 67]), "Am": (45, [60, 64, 69]),
           "F": (41, [60, 65, 69])}
-PROG = ["C", "G", "Am", "F", "C", "G", "Am", "F", "C", "G", "C"]
+PROG = ["C", "G", "Am", "F", "Am", "F", "C", "G", "C"]
 # 마디별 8분음표 8칸 멜로디 (MIDI, None = 쉼, "-" = 앞 음 이어짐)
 C5, D5, E5, F5, G5, A5, B5, C6, D6, E6, B4 = 72, 74, 76, 77, 79, 81, 83, 84, 86, 88, 71
 MELODY = [
@@ -174,11 +156,9 @@ MELODY = [
     [D5, "-", B4, D5, G5, "-", F5, E5],
     [C5, E5, A5, "-", G5, E5, C5, None],
     [F5, "-", A5, C6, B5, "-", G5, None],
-    [E5, G5, C6, G5, A5, G5, E5, D5],
-    [D5, G5, B5, "-", A5, G5, F5, D5],
     [E5, "-", C6, B5, A5, "-", E5, G5],
     [F5, A5, C6, D6, C6, "-", B5, "-"],
-    [E6, "-", D6, C6, G5, "-", C6, "-"],               # 18초: 마무리 장면 (클라이맥스)
+    [E6, "-", D6, C6, G5, "-", C6, "-"],               # 12초: 클라이맥스 (14초에 마무리 장면)
     [D6, "-", B5, G5, D6, C6, B5, "-"],
     [C6, "-", "-", "-", None, None, None, None],
 ]
@@ -229,7 +209,7 @@ def compose(tr):
 
 def effects(tr):
     """make_ad.py 장면 타이밍에 맞춘 효과음."""
-    s1, s2, s3, s4, s5, s6 = SCENE_START
+    s1, s2, s3, s4, s5 = SCENE_START
     f = lambda frames: frames / FPS
     for st in SCENE_START[1:]:                           # 장면 전환 휙
         tr.add(st - 0.12, sfx_whoosh(), 0.35)
@@ -239,21 +219,16 @@ def effects(tr):
         tr.add(land + f(14), sfx_pop(), 0.35, pan=(-0.4, 0, 0.4)[i])
     tr.add(s2 + f(25), sfx_pop(), 0.25)                  # 2: 벽 타기 시작
     tr.add(s2 + f(76), sfx_pop(), 0.35)                  #    "여기 높다!"
-    tr.add(s3 + f(24), sfx_click(), 0.6)                 # 3: 클릭
-    tr.add(s3 + f(26), sweep(900, 300, 0.18, 0.08), 0.25)  #  먹이 톡 떨어짐
-    for k in (34, 45, 56):
-        tr.add(s3 + f(k), sfx_nyam(), 0.4)               #    냠냠
-    tr.add(s3 + f(70), sfx_chime(), 0.6)                 #    레벨 업
-    tr.add(s4 + f(2), sfx_whoosh(), 0.25, pan=-0.5)      # 4: 공중제비
+    tr.add(s3 + f(2), sfx_whoosh(), 0.25, pan=-0.5)      # 3: 공중제비
     for k in (26, 52, 78):
-        tr.add(s4 + f(k), sfx_punch(), 0.55, pan=0.3)    #    펀치
-    tr.add(s4 + f(92), sfx_win(), 0.5)                   #    이겼다!
+        tr.add(s3 + f(k), sfx_punch(), 0.55, pan=0.3)    #    펀치
+    tr.add(s3 + f(92), sfx_win(), 0.5)                   #    이겼다!
     for k in (10, 24) + tuple(40 + i * 6 for i in range(5)):
-        tr.add(s5 + f(k), sfx_pop(), 0.22, pan=0.2)      # 5: 카드·칩 뿅
-    tr.add(s5 + f(60), bell(hz(88), 0.5, 0.2), 0.35)     #    알림 딩
-    tr.add(s5 + f(100), bell(hz(84), 0.5, 0.2), 0.3)     #    퇴근 알림
-    tr.add(s6, sfx_tada(), 0.55)                         # 6: 짜잔
-    tr.add(s6 + f(30), sfx_pop(), 0.4)                   #    버튼
+        tr.add(s4 + f(k), sfx_pop(), 0.22, pan=0.2)      # 4: 카드·칩 뿅
+    tr.add(s4 + f(60), bell(hz(88), 0.5, 0.2), 0.35)     #    알림 딩
+    tr.add(s4 + f(100), bell(hz(84), 0.5, 0.2), 0.3)     #    퇴근 알림
+    tr.add(s5, sfx_tada(), 0.55)                         # 5: 짜잔
+    tr.add(s5 + f(30), sfx_pop(), 0.4)                   #    버튼
 
 
 def render(path):

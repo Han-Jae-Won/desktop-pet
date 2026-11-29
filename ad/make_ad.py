@@ -1,7 +1,7 @@
 """
-인스타그램 광고 영상 (릴스용 세로 1080x1920, 30fps, 약 21초) 만들기.
+인스타그램 광고 영상 (릴스용 세로 1080x1920, 30fps, 약 17초) 만들기.
 
-앱의 실제 캐릭터 그림·먹이·하트·별 그림을 써서 장면을 프레임 단위로 그리고
+앱의 실제 캐릭터 그림과 별 그림을 써서 장면을 프레임 단위로 그리고
 ffmpeg 로 H.264 MP4 를 만듦. 소리는 music.py 가 직접 작곡·합성한 배경음악 + 장면에 맞춘 효과음.
 
 사용: python ad/make_ad.py            -> ad/desktop_pet_ad.mp4
@@ -56,10 +56,7 @@ def grid(grid_rows, pal, scale):
     return P["grid_to_pil"](grid_rows, pal, scale)
 
 
-FOOD = grid(P["FOODS"]["곰"][1], P["FOOD_PAL"], 13)          # 꿀단지
-HEART = grid(P["HEART"], P["FOOD_PAL"], 7)
 STAR = grid(P["STAR"], P["STAR_PAL"], 11)
-STAR_S = grid(P["STAR"], P["STAR_PAL"], 6)
 
 
 # ---------------------------------------------------------------- 그리기 도우미
@@ -168,17 +165,6 @@ def window(img, rect, title, body=None):
         d.ellipse([x1 - 130 + i * 38, y0 + 22, x1 - 108 + i * 38, y0 + 44], fill=c + (255,))
     if body:
         body(d, rect)
-
-
-def cursor(img, x, y, press=0.0):
-    d = ImageDraw.Draw(img)
-    pts = [(x, y), (x, y + 64), (x + 17, y + 49), (x + 29, y + 76), (x + 40, y + 71), (x + 28, y + 45),
-           (x + 49, y + 45)]
-    d.polygon(pts, fill=(255, 255, 255, 255), outline=(20, 20, 20, 255))
-    d.line(pts + [pts[0]], fill=(20, 20, 20, 255), width=4)
-    if press > 0:
-        r = 20 + 50 * press
-        d.ellipse([x - r, y - r, x + r, y + r], outline=(255, 255, 255, int(255 * (1 - press))), width=6)
 
 
 def chip(img, x, y, text, color, size=40):
@@ -295,40 +281,6 @@ def s_climb(img, f):
 
 
 @scene(105)
-def s_feed(img, f):
-    caption(img, ["간식 주면", "쑥쑥 자라요"], 300, 100, t=f / 12)
-    name, cx = "치이카와", 470
-    grow = ease_out((f - 70) / 18) if f >= 70 else 0
-    h = int(230 * (1 + 0.55 * grow))
-    # 커서가 와서 클릭
-    if f < 22:
-        cursor(img, lerp(900, cx + 20, ease_in_out(f / 18)), lerp(1300, FLOOR - 140, ease_in_out(f / 18)))
-    elif f < 30:
-        cursor(img, cx + 20, FLOOR - 140, press=(f - 22) / 8)
-    eating = 26 <= f < 66
-    frame = ("happy" if (f // 5) % 2 else "blink") if eating else ("happy" if f >= 66 else "idle")
-    paste(img, sprite(name, frame, h), cx, FLOOR)
-    if 24 <= f < 66:                                 # 꿀단지 떨어지고 3번에 나눠 먹음
-        fy = min(FLOOR, lerp(FLOOR - 260, FLOOR, (f - 24) / 8))
-        stage = min(2, max(0, (f - 34) // 11))
-        food = FOOD.crop((0, 0, FOOD.width - stage * FOOD.width // 3, FOOD.height))
-        paste(img, food, cx + 175, fy)
-        bubble(img, cx, FLOOR - h - 20, "냠냠", 46, t=(f - 30) / 6)
-    for k in range(3):                               # 하트
-        t = (f - 60 - k * 5) / 30
-        if 0 < t < 1:
-            paste(img, HEART, cx - 150 + k * 150, FLOOR - h - 30 - t * 160, alpha=1 - t * 0.7)
-    if f >= 70:                                      # 레벨 업!
-        bubble(img, cx, FLOOR - h - 20, "쑥쑥! 레벨 업!", 50, fill=(255, 214, 79), t=(f - 72) / 8)
-        for k in range(6):
-            a = k / 6 * math.tau + f * 0.08
-            r = 180 + 40 * math.sin(f * 0.3 + k)
-            paste(img, STAR_S, cx + math.cos(a) * r, FLOOR - h / 2 + math.sin(a) * r * 0.7, alpha=0.9)
-    # 옆에서 구경하는 우사기
-    paste(img, sprite("우사기", "idle", 170), 820, FLOOR)
-
-
-@scene(105)
 def s_play(img, f):
     caption(img, ["곡예도 하고,", "한판 승부도!"], 300, 100, t=f / 12)
     # 왼쪽: 우사기 공중제비
@@ -374,7 +326,7 @@ def s_play(img, f):
         bubble(img, a_x, FLOOR - 250, "이겼다!", 44, t=(f - 92) / 6)
 
 
-@scene(135)
+@scene(120)
 def s_work(img, f):
     caption(img, ["일할 땐", "든든한 비서"], 300, 100, t=f / 12)
     # 왼쪽 위 카드: 오늘 할 일
