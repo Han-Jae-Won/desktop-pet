@@ -40,7 +40,8 @@ ROLES = {
     "crawl": ("웹 크롤링", "웹 페이지의 글을 모아 파일로 저장해요.", ["크롤링 폴더 열어줘", "크롤링: "]),
     "news": ("뉴스", "최신 뉴스 제목을 모아 드려요.", ["오늘 뉴스", "뉴스: "]),
     "capture": ("캡처", "화면을 캡처해서 PDF나 글자로 바꿔 드려요.", ["영역 캡처", "PDF로 만들어줘", "텍스트 추출"]),
-    "phrase": ("문장", "명언·영어 회화·책 제목을 들려 드려요.", ["명언 보여줘", "명언 추가: ", "영어 추가: ", "책 추가: "]),
+    "phrase": ("문장", "명언·영어 회화·책 제목을 들려 드려요.", ["명언 보여줘", "영어 보여줘", "책 보여줘",
+                "명언 추가: ", "영어 추가: ", "책 추가: "]),
 }
 SUPER_HINTS = ["오늘 브리핑", "모두 모여!", "도움말"]
 NOUNS = {   # 담당을 알아보는 낱말
@@ -49,7 +50,7 @@ NOUNS = {   # 담당을 알아보는 낱말
     "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행",
     "search": r"구글|인터넷\s*검색|웹\s*검색", "crawl": r"크롤링|크롤|스크랩", "news": r"뉴스|헤드라인",
     "capture": r"캡처|캡쳐|스크린샷|(?:텍스트|글자)\s*(?:추출|인식)|ocr|pdf",
-    "phrase": r"명언|영어\s*(?:회화|문장|표현|추가|등록|목록|보여)|책\s*제목|(?<![가-힣])책\s*(?:추가|등록|추천|목록|보여)|문장\s*담당",
+    "phrase": r"명언|영어\s*(?:회화|문장|표현|추가|등록|목록|보여|하나|들려)|책\s*제목|(?<![가-힣])책\s*(?:추가|등록|추천|목록|보여|하나|들려)|문장\s*담당",
 }
 
 # 지우기·열기·부르기는 문장 끝에 올 때만 명령 ("예약 취소하라고 알려줘" 의 취소는 내용)
@@ -483,7 +484,7 @@ class Brain:
                 "crawl": "크롤링: https://example.com / 크롤링: https://example.com 5페이지 / 크롤링 폴더 열어줘 / 크롤링 중지",
                 "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘",
                 "capture": "캡처 / 전체 화면 캡처 / PDF로 만들어줘 / 모두 PDF로 만들어줘 / 텍스트 추출 / 캡처 목록 / 2번 텍스트 추출 / 1번 삭제",
-                "phrase": "명언 보여줘 / 명언 추가: 시작이 반이다 = 속담 / 영어 추가: Take your time. = 천천히 해. / "
+                "phrase": "명언 보여줘 / 영어 보여줘 / 책 보여줘 / 명언 추가: 시작이 반이다 = 속담 / 영어 추가: Take your time. = 천천히 해. / "
                           "책 추가: 데미안 = 헤르만 헤세 / 영어 회화 목록 / 책 2번 삭제 / 문장 창 열어줘"}[role]
         return f"저는 {ROLES[role][0]} 담당이에요. {ROLES[role][1]}\n예: {more}"
 
@@ -1305,9 +1306,10 @@ class ChatWindow(Window):
             self.hint_role = p.role
             for c in self.hints.winfo_children():
                 c.destroy()
-            for h in (SUPER_HINTS if p.role == SUPER else ROLES[p.role][2]):
+            for i, h in enumerate(SUPER_HINTS if p.role == SUPER else ROLES[p.role][2]):   # 한 줄에 셋
                 tk.Button(self.hints, text=h.strip(), font=SMALL, relief="groove",
-                          command=lambda h=h: self.use_hint(h)).pack(side="left", padx=(0, 4))
+                          command=lambda h=h: self.use_hint(h)).grid(row=i // 3, column=i % 3, sticky="ew",
+                                                                     padx=(0, 4), pady=1)
         self.log.config(state="normal")
         self.log.delete("1.0", "end")
         for name, text in p.chat_log:
