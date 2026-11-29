@@ -2,7 +2,8 @@
 펫 챗봇 (AI 서버 없이 PC 안에서 정해진 말만 알아들음. 인터넷은 검색·크롤링·뉴스를 시켰을 때만 씀)
 
 - 펫마다 담당 하나 (ROLES): 할 일·메모·알림·뽀모도로·일정·습관·통계·프로그램 실행·
-  구글 검색·웹 크롤링·뉴스·화면 캡처. 자기 담당만 처리
+  구글 검색·웹 크롤링·뉴스·화면 캡처·
+  문장(명언·영어·책). 자기 담당만 처리
 - 화면의 펫 중 한 마리는 슈퍼 비서(SUPER): 무슨 일이든 받아 담당 펫을 불러 시키고, 친구도 부름
 - 지우기처럼 되돌릴 수 없는 일은 한 번 물어본 뒤에 함
 - Brain 은 화면을 모르는 순수한 대화 처리, ChatWindow 는 대화 창
@@ -18,6 +19,7 @@ import tkinter as tk
 import capture as cap
 import extras as ex
 import net
+import phrases as ph
 import productivity as prod
 import shell
 from productivity import DAY_NAMES, FONT, SMALL, Window, fmt_when, parse_due, parse_when, today_str
@@ -38,6 +40,7 @@ ROLES = {
     "crawl": ("웹 크롤링", "웹 페이지의 글을 모아 파일로 저장해요.", ["크롤링 폴더 열어줘", "크롤링: "]),
     "news": ("뉴스", "최신 뉴스 제목을 모아 드려요.", ["오늘 뉴스", "뉴스: "]),
     "capture": ("캡처", "화면을 캡처해서 PDF나 글자로 바꿔 드려요.", ["영역 캡처", "PDF로 만들어줘", "텍스트 추출"]),
+    "phrase": ("문장", "명언·영어 회화·책 제목을 들려 드려요.", ["명언 보여줘", "명언 추가: ", "영어 추가: ", "책 추가: "]),
 }
 SUPER_HINTS = ["오늘 브리핑", "모두 모여!", "도움말"]
 NOUNS = {   # 담당을 알아보는 낱말
@@ -46,6 +49,7 @@ NOUNS = {   # 담당을 알아보는 낱말
     "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행",
     "search": r"구글|인터넷\s*검색|웹\s*검색", "crawl": r"크롤링|크롤|스크랩", "news": r"뉴스|헤드라인",
     "capture": r"캡처|캡쳐|스크린샷|(?:텍스트|글자)\s*(?:추출|인식)|ocr|pdf",
+    "phrase": r"명언|영어\s*(?:회화|문장|표현|추가|등록|목록|보여)|책\s*제목|(?<![가-힣])책\s*(?:추가|등록|추천|목록|보여)|문장\s*담당",
 }
 
 # 지우기·열기·부르기는 문장 끝에 올 때만 명령 ("예약 취소하라고 알려줘" 의 취소는 내용)
@@ -478,7 +482,9 @@ class Brain:
                 "search": "구글: 제주도 맛집 / 파이썬 정규식 검색해줘",
                 "crawl": "크롤링: https://example.com / 크롤링: https://example.com 5페이지 / 크롤링 폴더 열어줘 / 크롤링 중지",
                 "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘",
-                "capture": "캡처 / 전체 화면 캡처 / PDF로 만들어줘 / 모두 PDF로 만들어줘 / 텍스트 추출 / 캡처 목록 / 2번 텍스트 추출 / 1번 삭제"}[role]
+                "capture": "캡처 / 전체 화면 캡처 / PDF로 만들어줘 / 모두 PDF로 만들어줘 / 텍스트 추출 / 캡처 목록 / 2번 텍스트 추출 / 1번 삭제",
+                "phrase": "명언 보여줘 / 명언 추가: 시작이 반이다 = 속담 / 영어 추가: Take your time. = 천천히 해. / "
+                          "책 추가: 데미안 = 헤르만 헤세 / 영어 회화 목록 / 책 2번 삭제 / 문장 창 열어줘"}[role]
         return f"저는 {ROLES[role][0]} 담당이에요. {ROLES[role][1]}\n예: {more}"
 
     def briefing(self):
@@ -1152,6 +1158,74 @@ class Brain:
         full = bool(re.search(r"전체|전부|모든\s*화면", text))
         self.last.pop("capture", None)
         return app.start_capture(full=full, pet=self.pet, worker=self.worker)
+
+    # ----- 명언·영어 회화·책 제목 (phrases.py)
+    def do_phrase(self, text, plain):
+        app, store = self.app, self.app.phrases
+        kind = next((k for k, w in (("quote", "명언"), ("english", "영어"), ("book", "책")) if w in text), None)
+        m = re.match(r"\s*(?:명언|영어(?:\s*(?:회화|문장|표현))?|책(?:\s*제목)?)(?:을|를|에)?\s*(?:추가|등록|저장)(?:\s*[:：]\s*|\s+|$)(.*)",
+                     text, re.S) or re.match(r"\s*(?:명언|영어(?:\s*(?:회화|문장|표현))?|책(?:\s*제목)?)\s*[:：]\s*(.*)", text, re.S)
+        if m and kind:
+            kind = {"명": "quote", "영": "english", "책": "book"}[text.strip()[0]]
+            body = re.sub(r"^(?:해|해줘|해주세요|하기|하자|줘)[.!~?]*$", "", m.group(1).strip())
+            if not body:
+                return self.phrase_window(kind)
+            return self.phrase_add(kind, body)
+        tail = re.match(r"(.+?)\s+(명언|영어|책)\s*(?:회화|문장|표현|제목)?\s*(?:에|으로|로)\s*(?:추가|등록|저장|넣어)" + TAIL, text, re.S)
+        if tail:
+            return self.phrase_add({"명언": "quote", "영어": "english", "책": "book"}[tail.group(2)], tail.group(1))
+        if re.search(r"창|편집|등록|추가", text):
+            return self.phrase_window(kind)
+
+        def label(i):
+            return i["text"] + (f" ({i['note']})" if i["note"] else "")
+        n = number(text)
+        if command(DEL, text) or n is not None:
+            k, shown = self.last.get("phrase") or (None, [])
+            if kind and kind != k:
+                k, shown = kind, store.items[kind]
+            if n is None or not k:
+                return "몇 번인지 알려 주세요. 예: 명언 목록 → 2번 삭제"
+            it = shown[n - 1] if 1 <= n <= len(shown) and store.index(k, shown[n - 1]) >= 0 else None
+            if it is None:
+                return f"{n}번이 없어요. '{ph.KINDS[k][0]} 목록'으로 번호를 확인해 주세요."
+            if not command(DEL, text):
+                return ph.show(k, it)
+
+            def remove():
+                if store.index(k, it) < 0:
+                    return "이미 지워졌어요."
+                store.delete(k, [it])
+                app.refresh_phrases()
+                return f"'{self.short(it['text'])}'을(를) 지웠어요."
+            return self.ask(f"{ph.KINDS[k][0]} '{self.short(it['text'])}'을(를) 지울까요?", remove)
+        if re.search(r"목록|몇\s*개", text):
+            if not kind:
+                return "어떤 목록을 볼까요? 명언 목록 / 영어 회화 목록 / 책 제목 목록"
+            items = store.items[kind]
+            self.last["phrase"] = (kind, items[:])
+            return (f"{ph.KINDS[kind][0]} {len(items)}개예요.\n" + self.numbered(items, label, 20)) if items \
+                else f"아직 등록한 것이 없어요. 예: {ph.KINDS[kind][0].split()[0]} 추가: ..."
+        if plain and not kind and not re.search(r"보여|들려|랜덤|아무|하나|추천", text):
+            return self.unknown("phrase")
+        got = store.pick([kind] if kind else list(ph.KINDS))
+        return ph.show(*got) if got else "아직 등록한 것이 없어요. 예: 명언 추가: 시작이 반이다 = 속담"
+
+    def phrase_window(self, kind):
+        w = self.app.open_window("phrases")
+        if kind:
+            w.kind.set(kind)
+            w.change_kind()
+        return "명언·영어·책 등록 창을 열었어요."
+
+    def phrase_add(self, kind, body):
+        text, note = ph.split_note(body)
+        why = self.app.phrases.problem(kind, text, note)
+        if why:
+            return why
+        self.app.phrases.add(kind, text, note)
+        self.app.refresh_phrases()
+        return f"{ph.KINDS[kind][0]}에 추가했어요: {ph.show(kind, {'text': ph.one_line(text), 'note': ph.one_line(note)})}"
 
 
 # ---------------------------------------------------------------- 대화 창 --

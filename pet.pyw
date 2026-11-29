@@ -50,6 +50,7 @@ import programs as pg
 import shell
 import net
 import capture as cap
+import phrases as ph
 import chatbot as bot
 from productivity import fmt_when, fmt_minutes, parse_when  # noqa: F401 (parse_when: 테스트용)
 
@@ -829,6 +830,9 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "pet_count": 3,            # 화면에 나오는 캐릭터 수
                     "char_group": "",          # 고른 캐릭터 그룹 id ("" = 첫 그룹, "all" = 모두 섞기)
                     "net_on": True,            # 검색·크롤링·뉴스 펫이 시켰을 때 인터넷을 씀
+                    "phrase_on": True,         # 명언·영어 회화·책 제목을 풍선으로
+                    "phrase_quote": True, "phrase_english": True, "phrase_book": True,
+                    "phrase_sec": 30,          # 몇 초마다
                     "role_tips": True,         # 맡은 일을 풍선 도움말로 번갈아 보여 주기
                     "battle_on": True,         # 친구끼리 부딪히면 가끔 한판 승부
                     "meeting_on": True,        # 1. 카메라·마이크를 쓰면 회의 중
@@ -1060,6 +1064,7 @@ class Pet:
         self.bubble = []
         self.bubble_ticks = 0
         self.bubble_text = ""
+        self.pages = []            # 긴 말의 다음 쪽들
         self.sign = None           # (글, 색) — 뽀모도로 팻말
         self.sign_items = []
         self.climber = False
@@ -1255,7 +1260,10 @@ class Pet:
             cx, edge = self.cw - self.sh / 2, self.ch / 2 - self.sw / 2
         room = (self.ch - edge if below else edge) - 8 - 12
         lh = font.metrics("linespace")
-        lines = wrap_text(text, font, self.cw - 24, max(1, int(room // lh)))
+        most = max(1, int(room // lh))
+        lines = [s for part in text.split("\n") for s in wrap_text(part, font, self.cw - 24, most)]
+        if len(lines) > most:
+            lines = wrap_text(" ".join(lines), font, self.cw - 24, most)
         bw = max(font.measure(s) for s in lines) + 18
         bh = lh * len(lines) + 8
         x0 = clamp(cx - bw / 2, 2, self.cw - 2 - bw)
@@ -1279,7 +1287,23 @@ class Pet:
         ]
         return items, bw
 
+    def say_long(self, text):
+        """풍선 하나에 안 들어가는 긴 말은 여러 풍선으로 나눠 이어서 말함."""
+        font = self.app.font
+        room = self.ch - self.sh - 8 - 8 - 12             # draw_box 와 같은 자리 (바닥에 섰을 때)
+        per = max(1, int(room // font.metrics("linespace")))
+        lines = wrap_text(" ".join(text.split()), font, self.cw - 24, 10**6)
+        pages = [lines[i:i + per] for i in range(0, len(lines), per)]
+        texts = ["\n".join(p) for p in pages]
+        self.say(texts[0], self.read_ticks(texts[0]))
+        self.pages = texts[1:]
+
+    @staticmethod
+    def read_ticks(text):
+        return 110 + 3 * len(text)
+
     def say(self, text, ticks=80):
+        self.pages = []
         self.clear_bubble()
         self.hide_sign()                          # 말하는 동안 팻말은 잠깐 내림
         self.bubble, self.bubble_w = self.draw_box(text, "white", "#3a2a20", "#3a2a20")
@@ -1410,6 +1434,10 @@ class Pet:
             self.bubble_ticks -= 1
             if self.bubble_ticks == 0:
                 self.clear_bubble()
+                if self.pages:                            # 긴 말 이어서
+                    rest = self.pages[1:]
+                    self.say(self.pages[0], self.read_ticks(self.pages[0]))
+                    self.pages = rest
         if self.state == "air":
             self.update_air()
         elif self.state == "ground":
@@ -2321,6 +2349,11 @@ class Pet:
         caps.add_command(label="전체 화면 캡처", command=lambda: self.app.start_capture(full=True))
         caps.add_command(label="캡처 목록 · PDF · 텍스트 추출...", command=lambda: self.app.open_window("captures"))
         m.add_cascade(label="화면 캡처", menu=caps)
+        phr = tk.Menu(m, tearoff=0)
+        for k, (name, _, _) in ph.KINDS.items():
+            phr.add_command(label=f"{name} 보여줘", command=lambda k=k: self.app.phrase_now(k, pet=self))
+        phr.add_command(label="등록·편집...", command=lambda: self.app.open_window("phrases"))
+        m.add_cascade(label="명언 · 영어 회화 · 책 제목", menu=phr)
         m.add_command(label=f"할 일 목록... ({len(self.app.todos.pending())}개 남음)",
                       command=lambda: self.app.open_window("todo"))
         m.add_separator()
@@ -2853,6 +2886,8 @@ class App:
         # ---- 추가 생산성 (extras.py)
         self.habits = ex.HabitStore()
         self.launcher = ex.Launcher()
+        self.phrases = ph.PhraseStore()    # 명언·영어 회화·책 제목
+        self.phrase_at = time.time()       # 마지막으로 보여 준 시각
         self.picker = None                 # 캡처 영역을 고르는 중
         self.capturing = False
         self.ocr_task = None               # 뒤에서 하는 글자 추출
@@ -2960,6 +2995,18 @@ class App:
                 pystray.MenuItem("영역 선택 캡처", act(self.start_capture)),
                 pystray.MenuItem("전체 화면 캡처", act(lambda: self.start_capture(full=True))),
                 pystray.MenuItem("캡처 목록 · PDF · 텍스트 추출...", act(lambda: self.open_window("captures"))))),
+            pystray.MenuItem("명언 · 영어 회화 · 책 제목", pystray.Menu(
+                pystray.MenuItem("지금 보여줘", act(self.phrase_now)),
+                pystray.MenuItem("등록·편집...", act(lambda: self.open_window("phrases"))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("번갈아 보여 주기", act(lambda: self.toggle("phrase_on")),
+                                 checked=lambda i: self.settings["phrase_on"]),
+                *[pystray.MenuItem(ph.KINDS[k][0], act(lambda k=k: self.toggle("phrase_" + k)),
+                                   checked=lambda i, k=k: self.settings["phrase_" + k]) for k in ph.KINDS],
+                pystray.Menu.SEPARATOR,
+                *[pystray.MenuItem(label, act(lambda n=n: self.set_phrase_sec(n)), radio=True,
+                                   checked=lambda i, n=n: self.settings["phrase_sec"] == n)
+                  for n, label in ((15, "15초마다"), (30, "30초마다"), (60, "1분마다"), (300, "5분마다"), (600, "10분마다"))])),
             pystray.MenuItem("프로그램 실행", pystray.Menu(lambda: self.program_menu_items(act))),
             pystray.MenuItem("할 일 알림", pystray.Menu(lambda: self.reminder_menu_items(act))),
             pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)",
@@ -3063,6 +3110,7 @@ class App:
             s["season"] = "auto"
         s["break_minutes"] = clamp(s["break_minutes"], 10, 240)
         s["pet_count"] = clamp(s["pet_count"], 0, 20)
+        s["phrase_sec"] = clamp(s["phrase_sec"], 10, 3600)
         if s["char_group"] not in [g["id"] for g in CHAR_GROUPS] + [GROUP_ALL]:
             s["char_group"] = CHAR_GROUPS[0]["id"]
         if s["focus_sound"] not in dict(prod.SOUNDS):
@@ -3991,7 +4039,7 @@ class App:
                "followup": ex.FollowupWindow, "workset": ex.WorksetWindow,
                "launcher": ex.LauncherWindow, "clip": ex.ClipWindow,
                "downloads": ex.DownloadsWindow, "programs": pg.ProgramWindow,
-               "captures": cap.CaptureWindow, "notice": prod.NoticeWindow}[kind]
+               "captures": cap.CaptureWindow, "notice": prod.NoticeWindow, "phrases": ph.PhraseWindow}[kind]
         w = self.ui_windows.get(kind)
         if w and w.alive():
             w.show()
@@ -4156,6 +4204,7 @@ class App:
         self.update_sign()
         if self.sec % ROLE_TIP_SECONDS == 0:
             self.role_tip()                             # 맡은 일 풍선 도움말
+        self.phrase_tip()                               # 명언·영어 회화·책 제목
         if self.sec % 60 == 0:
             self.stats.save()
             self.todos.rollover()
@@ -4665,17 +4714,57 @@ class App:
         if w and w.alive():
             w.refresh()
 
+    def talkers(self):
+        """지금 풍선으로 말을 걸어도 되는 친구들."""
+        if (not self.visible or self.away or self.quiet() or self.meeting
+                or getattr(self, "restoring", False)):
+            return []
+        return [p for p in self.pets if not p.auto_hidden and not p.bubble and not p.pages and not p.battle
+                and not p.chase and not p.called and p.state == "ground"
+                and p.act in ("idle", "walk", "happy") and p.orient() == "floor"
+                and not is_outer(p.x - p.cw / 2, p.y - 20)      # 화면 끝이면 풍선이 잘리니 다음에
+                and not is_outer(p.x + p.cw / 2, p.y - 20)]
+
+    # ----- 명언·영어 회화·책 제목 (phrases.py)
+    def phrase_tip(self):
+        """정한 시간마다 아무 친구나 하나를 들려줌 (켜 둔 종류 중에서)."""
+        if not self.settings["phrase_on"] or time.time() - self.phrase_at < self.settings["phrase_sec"]:
+            return
+        kinds = [k for k in ph.KINDS if self.settings["phrase_" + k]]
+        ready = self.talkers()
+        got = self.phrases.pick(kinds) if kinds and ready else None
+        if got:
+            self.phrase_at = time.time()
+            random.choice(ready).say_long(ph.show(*got))
+
+    def phrase_now(self, kind=None, it=None, pet=None):
+        """바로 들려줌 (it 를 주면 그것). 들려줬으면 True."""
+        pet = pet if pet in self.pets else None
+        pet = pet or next(iter(random.sample(self.talkers(), 1) if self.talkers() else []), None) or self.pick_holder()
+        got = (kind, it) if it else self.phrases.pick([kind] if kind else list(ph.KINDS))
+        if not pet or not self.visible:
+            return False
+        if pet.act == "sleep":
+            pet.away_sleep = False
+            pet.act, pet.act_ticks = "idle", 60
+        pet.say_long(ph.show(*got) if got else "아직 등록한 것이 없어. '등록·편집'에서 넣어 줘!")
+        self.phrase_at = time.time()
+        return bool(got)
+
+    def set_phrase_sec(self, n):
+        self.settings["phrase_sec"] = n
+        self.save_settings()
+        self.tray.update_menu()
+
+    def refresh_phrases(self):
+        w = self.ui_windows.get("phrases")
+        if w and w.alive():
+            w.refresh()
+
     def role_tip(self):
         """한 마리씩 돌아가며 맡은 일을 풍선으로. 같은 친구는 차례마다 '맡은 일' / '이렇게 말해 보세요'를 번갈아.
         집중·회의·자리 비움이거나, 자는 중·바쁜 중·다른 말을 하는 중인 친구는 건너뜀."""
-        if (not self.settings["role_tips"] or not self.visible or self.away or self.quiet()
-                or self.meeting or getattr(self, "restoring", False)):
-            return
-        ready = [p for p in self.pets if p.role and not p.auto_hidden and not p.bubble and not p.battle
-                 and not p.chase and not p.called and p.state == "ground"
-                 and p.act in ("idle", "walk", "happy") and p.orient() == "floor"
-                 and not is_outer(p.x - p.cw / 2, p.y - 20)      # 화면 끝이면 풍선이 잘리니 다음에
-                 and not is_outer(p.x + p.cw / 2, p.y - 20)]
+        ready = [p for p in self.talkers() if p.role] if self.settings["role_tips"] else []
         if not ready:
             return
         p = min(ready, key=lambda q: q.tip_at)           # 가장 오래전에 말한 친구 차례
