@@ -892,6 +892,31 @@ class Window:
             pass
 
 
+class NoticeWindow(Window):
+    """저작권·비상업적 이용 안내 (NOTICE.md)."""
+    title = "저작권 안내"
+
+    def build(self):
+        w = self.win
+        w.minsize(420, 300)
+        bar = tk.Frame(w, padx=12, pady=10)
+        bar.pack(side="bottom", fill="x")
+        tk.Button(bar, text="닫기", font=FONT, width=7, command=self.close).pack(side="right")
+        box = tk.Frame(w, padx=12)
+        box.pack(fill="both", expand=True, pady=(12, 0))
+        sb = tk.Scrollbar(box, orient="vertical")
+        sb.pack(side="right", fill="y")
+        t = self.text = tk.Text(box, font=FONT, width=62, height=22, wrap="word", padx=10, pady=8, spacing3=3,
+                                yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True)
+        sb.config(command=t.yview)
+        t.tag_configure("head", font=BOLD, spacing1=8)
+        for line in self.app.notice_text().splitlines():
+            head = line.startswith("#")
+            t.insert("end", re.sub(r"^#+\s*|\*\*", "", line) + "\n", "head" if head else "")
+        t.config(state="disabled")
+
+
 # ---------------------------------------------------------------- 할 일 창 --
 class TodoWindow(Window):
     title = "할 일 목록"

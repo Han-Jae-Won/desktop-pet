@@ -29,5 +29,6 @@ args = [
 ]
 if os.path.isdir(CHARS):
     args += ["--add-data", f"{CHARS}{os.pathsep}chars"]
+args += ["--add-data", f"{os.path.join(HERE, 'NOTICE.md')}{os.pathsep}."]      # 앱의 '저작권 안내'
 subprocess.check_call(args + [os.path.join(HERE, "pet.pyw")])
 print("\n완료:", os.path.join(HERE, "dist", "DesktopPets.exe"))

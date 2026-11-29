@@ -3025,6 +3025,7 @@ class App:
                                  checked=lambda i: autostart_enabled()),
             )),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("저작권 안내...", act(lambda: self.open_window("notice"))),
             pystray.MenuItem("종료", act(self.quit)),
         )
         return pystray.Icon(APP_NAME, tray_icon_image(names=self.char_list()), "데스크톱 펫", menu)
@@ -3990,7 +3991,7 @@ class App:
                "followup": ex.FollowupWindow, "workset": ex.WorksetWindow,
                "launcher": ex.LauncherWindow, "clip": ex.ClipWindow,
                "downloads": ex.DownloadsWindow, "programs": pg.ProgramWindow,
-               "captures": cap.CaptureWindow}[kind]
+               "captures": cap.CaptureWindow, "notice": prod.NoticeWindow}[kind]
         w = self.ui_windows.get(kind)
         if w and w.alive():
             w.show()
@@ -4412,6 +4413,14 @@ class App:
 
     def open_crawl_folder(self):
         return os.path.isdir(net.CRAWL_DIR) and ex.launch(net.CRAWL_DIR)
+
+    def notice_text(self):
+        try:
+            with open(resource_path("NOTICE.md"), encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            return ("# 저작권 및 비상업적 이용 안내\n개인이 비상업적 목적으로 만든 비공식 프로그램이며 상업용으로 배포하지 않아요.\n"
+                    "캐릭터와 상표의 권리는 각 권리자에게 있고, 권리자와 제휴하거나 허락받은 공식 제품이 아니에요.")
 
     # ----- 화면 캡처 (capture.py)
     def start_capture(self, full=False, pet=None, worker=None):
