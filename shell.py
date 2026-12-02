@@ -65,6 +65,27 @@ def popen(args, **kw):
             k32.SetDllDirectoryW(ctypes.c_wchar_p(base))
 
 
+def startfile(*args):
+    """os.startfile 과 같지만, exe 로 묶였을 때 우리 DLL 폴더·변수가 켜 준 프로그램에 넘어가지 않게.
+    (넘어가면 그 프로그램이 우리 임시 폴더의 DLL 을 물고 있어서, 앱을 끌 때 임시 폴더를 못 지움)"""
+    base = getattr(sys, "_MEIPASS", None)
+    if not base:
+        return os.startfile(*args)
+    k32 = ctypes.windll.kernel32
+    saved = {k: os.environ[k] for k in list(os.environ) if k.startswith(("_PYI", "_MEI"))}
+    old_path = os.environ.get("PATH", "")
+    for k in saved:
+        del os.environ[k]
+    os.environ["PATH"] = os.pathsep.join(p for p in old_path.split(os.pathsep) if not p.startswith(base))
+    k32.SetDllDirectoryW(None)
+    try:
+        return os.startfile(*args)
+    finally:
+        os.environ["PATH"] = old_path
+        os.environ.update(saved)
+        k32.SetDllDirectoryW(ctypes.c_wchar_p(base))
+
+
 def decode(data):
     """Git Bash 출력은 UTF-8, 윈도우 프로그램 출력은 CP949 일 수 있음."""
     for enc in ("utf-8", "cp949"):

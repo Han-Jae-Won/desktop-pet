@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
 import productivity as prod
+import shell
 
 AGENT = "Mozilla/5.0 (compatible; personal-page-reader)"
 CRAWL_DIR = os.path.join(prod.DATA_DIR, "crawl")
@@ -41,7 +42,7 @@ def open_url(url):
     if not re.match(r"https?://", url, re.I):
         return False
     try:
-        os.startfile(url)
+        shell.startfile(url)
         return True
     except OSError:
         return False

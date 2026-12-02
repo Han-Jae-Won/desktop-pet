@@ -19,6 +19,7 @@ from ctypes import wintypes as wt
 from tkinter import filedialog, messagebox, simpledialog
 
 import productivity as prod
+import shell
 from productivity import BOLD, DAY_NAMES, FONT, SMALL, Window, fmt_minutes, load_json, save_json, today_str
 
 HABITS_FILE = os.path.join(prod.DATA_DIR, "habits.json")
@@ -419,7 +420,7 @@ def target_name(target):
 def launch(target):
     """파일·폴더·프로그램·웹 주소 열기. 성공하면 True."""
     try:
-        os.startfile(target)
+        shell.startfile(target)
         return True
     except OSError:
         traceback.print_exc()

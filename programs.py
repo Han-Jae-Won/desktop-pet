@@ -102,7 +102,7 @@ class ProgramStore:
             why = shell.run_script(path, it["args"])
             return f"'{it['name']}': {why}" if why else None
         try:
-            os.startfile(path, "open", it["args"], os.path.dirname(path))
+            shell.startfile(path, "open", it["args"], os.path.dirname(path))
             return None
         except OSError as e:
             if getattr(e, "winerror", 0) == ERROR_CANCELLED:

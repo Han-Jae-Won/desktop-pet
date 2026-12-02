@@ -3703,13 +3703,13 @@ class App:
         self.stats.save(force=True)
         path = prod.weekly_report(self.stats, self.journal, self.settings["goal_pomos"],
                                   self.settings["workday_weekdays"])
-        os.startfile(path)
+        shell.startfile(path)
         return path
 
     def export_csv(self):
         self.stats.save(force=True)
         path = prod.export_csv(self.stats)
-        os.startfile(os.path.dirname(path))
+        shell.startfile(os.path.dirname(path))
         return path
 
     # ----- 7. 집중 배경음
