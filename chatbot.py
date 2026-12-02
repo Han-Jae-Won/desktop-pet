@@ -18,6 +18,7 @@ import tkinter as tk
 
 import capture as cap
 import extras as ex
+import fun
 import net
 import phrases as ph
 import productivity as prod
@@ -31,14 +32,15 @@ ROLES = {
              ["할 일 목록", "할 일 추가: ", "1번 완료"]),
     "memo": ("메모", "메모를 적고 찾아 드려요.", ["메모 목록", "메모: ", "메모 찾기 "]),
     "reminder": ("알림", "시간을 말하면 그때 알려 드려요.", ["알림 목록", "30분 뒤에 스트레칭 알려줘"]),
-    "pomo": ("뽀모도로", "집중 타이머를 맡고 있어요.", ["집중 시작", "일시정지", "얼마나 남았어?"]),
+    "pomo": ("뽀모도로", "집중 타이머를 맡고 있어요.", ["집중 시작", "일시정지", "얼마나 남았어?", "라면 3분", "10분 타이머"]),
+    "health": ("건강", "물과 스트레칭을 기록하고 챙겨요.", ["물 마셨어", "스트레칭 했어", "오늘 물 몇 잔?"]),
     "timebox": ("일정", "오늘 시간표를 관리해요.", ["오늘 일정", "15시에 회의 1시간 일정 추가"]),
     "habit": ("습관", "매일 하는 습관을 챙겨요.", ["습관 목록", "습관 추가: "]),
     "stats": ("통계", "집중 기록과 통계를 알려 드려요.", ["오늘 통계", "이번 주 통계"]),
     "run": ("실행", "등록해 둔 프로그램과 bash 명령을 실행해요.", ["프로그램 목록", "프로그램 등록", "bash: "]),
     "search": ("구글 검색", "구글에서 찾아 브라우저로 열어 드려요.", ["구글: "]),
     "crawl": ("웹 크롤링", "웹 페이지의 글을 모아 파일로 저장해요.", ["크롤링 폴더 열어줘", "크롤링: "]),
-    "news": ("뉴스", "최신 뉴스 제목을 모아 드려요.", ["오늘 뉴스", "뉴스: "]),
+    "news": ("뉴스", "최신 뉴스와 날씨를 알려 드려요.", ["오늘 뉴스", "오늘 날씨", "뉴스: "]),
     "capture": ("캡처", "화면을 캡처해서 PDF나 글자로 바꿔 드려요.", ["영역 캡처", "PDF로 만들어줘", "텍스트 추출"]),
     "phrase": ("문장", "명언·영어 회화·책 제목을 들려 드려요.", ["명언 보여줘", "영어 보여줘", "책 보여줘",
                 "명언 추가: ", "영어 추가: ", "책 추가: "]),
@@ -49,6 +51,7 @@ NOUNS = {   # 담당을 알아보는 낱말
     "pomo": r"뽀모도로|뽀모|집중|타이머", "timebox": r"일정|스케줄|시간표",
     "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행",
     "search": r"구글|인터넷\s*검색|웹\s*검색", "crawl": r"크롤링|크롤|스크랩", "news": r"뉴스|헤드라인",
+    "health": r"스트레칭|체조|물\s*(?:몇|목표|기록)",
     "capture": r"캡처|캡쳐|스크린샷|(?:텍스트|글자)\s*(?:추출|인식)|ocr|pdf",
     "phrase": r"명언|영어\s*(?:회화|문장|표현|추가|등록|목록|보여|하나|들려)|책\s*제목|(?<![가-힣])책\s*(?:추가|등록|추천|목록|보여|하나|들려)|문장\s*담당",
 }
@@ -343,9 +346,121 @@ class Brain:
                 return [(None, todo())]
             if NO.fullmatch(text):
                 return [(None, "알겠어요, 하지 않을게요.")]
+        tools = self.tools(text, role, pet)          # 타이머·물·클립보드·날씨
+        if tools is not None:
+            return tools
         if role == SUPER:
             return self.super(text, pet)
         return [(None, self.specialist(text, role))]
+
+    # ----- 편의 기능 (fun.py): 담당이 있으면 그 친구가, 슈퍼 비서는 담당을 불러서
+    def via(self, role, answer, pet):
+        worker = self.app.role_pet(role) if pet and pet.role == SUPER else None
+        if worker and worker is not pet:
+            worker.come_to(pet, josa(answer.split("\n")[0]))
+            return [(None, f"{ROLES[role][0]} 담당 {worker.species}을(를) 불렀어요!"), (worker, answer)]
+        return [(None, answer)]
+
+    def refuse(self, role):
+        boss = self.app.super_pet()
+        return [(None, f"그건 {ROLES[role][0]} 담당 일이에요." + (f" 슈퍼 비서 {boss.species}에게 말해 주세요!" if boss else ""))]
+
+    def tools(self, text, role, pet):
+        """다른 담당보다 먼저 알아볼 편의 기능. 아니면 None."""
+        app = self.app
+        if is_add(text) and not fun.CLIP.search(text):
+            return None
+        # 빠른 타이머
+        quick = fun.parse_timer(text)
+        ctl = app.timers and re.search(r"타이머", text) and not re.search(r"뽀모|집중", text) and \
+            re.search(r"취소|그만|멈춰|중지|꺼|목록|남았|얼마|몇", text)
+        if quick or ctl:
+            if role not in (SUPER, "pomo"):
+                return self.refuse("pomo")
+            if quick:
+                worker = app.role_pet("pomo") if role == SUPER else pet
+                return self.via("pomo", app.start_timer(*quick, prefer=worker), pet)
+            if re.search(r"취소|그만|멈춰|중지|꺼", text):
+                return self.via("pomo", app.cancel_timer(text), pet)
+            return self.via("pomo", app.timer_status(), pet)
+        # 물·스트레칭
+        h = fun.parse_health(text)
+        goal = re.search(r"(물|스트레칭|체조)\s*목표\s*(\d+)", text)
+        ask = re.search(r"(?:물|스트레칭|체조).{0,8}(?:몇|얼마)|(?:오늘|지금)\s*(?:물|스트레칭)", text) and not h
+        if h or goal or ask:
+            if role not in (SUPER, "health"):
+                return self.refuse("health")
+            if goal:
+                kind = "water" if goal.group(1) == "물" else "stretch"
+                n = int(goal.group(2))
+                if not 1 <= n <= 30:
+                    return [(None, "목표는 1에서 30 사이로 정해 주세요.")]
+                app.settings[kind + "_goal"] = n
+                app.save_settings()
+                return self.via("health", f"{'물' if kind == 'water' else '스트레칭'} 목표를 하루 {n}{'잔' if kind == 'water' else '번'}으로 정했어요. "
+                                + app.health_status(), pet)
+            if h:
+                return self.via("health", app.record_health(*h), pet)
+            return self.via("health", app.health_status(), pet)
+        # 클립보드
+        if fun.CLIP.search(text):
+            return self.clip(text, role, pet)
+        # 날씨
+        if re.search(r"날씨|기온|우산\s*(?:챙|필요)|비\s*(?:와|오|올)", text) and not re.search(r"뉴스|검색|구글", text):
+            if role not in (SUPER, "news"):
+                return self.refuse("news")
+            m = re.search(r"(?:날씨\s*)?(?:지역|위치|동네)\s*(?:을|를)?\s*(?:바꿔\S*|변경\S*|설정\S*)?\s*[:：]?\s*([가-힣A-Za-z][가-힣A-Za-z .-]{0,30}?)\s*(?:으로|로)?\s*(?:바꿔\S*|변경\S*|설정\S*|해\s*줘)?$", text)
+            if m and re.search(r"지역|위치|동네", text):
+                answer = app.set_weather_place(m.group(1).strip(), self.pet, self.worker_for("news", pet))
+            else:
+                answer = app.weather_report(self.pet, self.worker_for("news", pet))
+            return self.via("news", answer, pet)
+        return None
+
+    def worker_for(self, role, pet):
+        w = self.app.role_pet(role) if pet and pet.role == SUPER else None
+        return w if w is not pet else None
+
+    def clip(self, text, role, pet):
+        app = self.app
+        to_memo = re.search(r"메모", text)
+        to_todo = re.search(r"할\s?일", text)
+        if role not in (SUPER, "memo", "todo") or (role == "memo" and not to_memo) or (role == "todo" and not to_todo):
+            boss = app.super_pet()
+            return [(None, "복사한 글은 슈퍼 비서가 정리해요." + (f" {boss.species}에게 말해 주세요!" if boss else ""))]
+        try:
+            got = app.root.clipboard_get()
+        except tk.TclError:
+            return [(None, "클립보드에 글이 없어요. (그림이나 파일은 다룰 수 없어요)")]
+        if not got.strip():
+            return [(None, "클립보드가 비어 있어요.")]
+        secret = ex.looks_sensitive(got)
+        if to_memo or to_todo:
+            if to_todo:
+                body = " ".join(got.split())
+                if len(body) > 120:
+                    return [(None, f"할 일은 120자까지예요. (복사한 글은 {len(body)}자) 메모로 저장해 보세요.")]
+                if secret:
+                    return [(None, self.ask("비밀번호나 카드 번호처럼 보여요. 그래도 할 일에 넣을까요?", lambda: self.todo_add(body)))]
+                return self.via("todo", self.todo_add(body), pet) if role == SUPER else [(None, self.todo_add(body))]
+            if secret:
+                return [(None, self.ask("비밀번호나 카드 번호처럼 보여요. 메모는 PC에 그대로 저장돼요. 그래도 메모할까요?",
+                                        lambda: self.memo_add(got.strip())))]
+            return self.via("memo", self.memo_add(got.strip()), pet) if role == SUPER else [(None, self.memo_add(got.strip()))]
+        how = ("upper" if re.search(r"대문자", text) else "lower" if re.search(r"소문자", text) else
+               "space" if re.search(r"공백|띄어쓰기|빈칸", text) else "oneline" if re.search(r"한\s*줄|줄바꿈", text) else
+               "count" if re.search(r"글자\s*수|몇\s*자|세\s*줘|길이", text) else None)
+        if how:
+            new, msg = fun.clip_transform(got, how)
+            if new is not None:
+                app.root.clipboard_clear()
+                app.root.clipboard_append(new)
+                return [(None, f"복사한 글을 {msg}. 붙여 넣으면 바뀐 글이 나와요." + ("" if secret else f"\n{self.short(new, 80)}"))]
+            return [(None, msg + ".")]
+        if secret:
+            return [(None, f"비밀번호나 개인 정보처럼 보여서 보여 주지 않을게요. (글자 {len(got)}자)")]
+        return [(None, f"방금 복사한 글이에요 ({len(got):,}자).\n" + (got if len(got) <= 1500 else got[:1500] + "…") +
+                 "\n\n'복사한 거 메모해줘', '대문자로', '공백 정리', '글자 수 세줘'라고 할 수 있어요.")]
 
     def detect(self, text, role=None):
         """'메모장 실행'처럼 등록한 프로그램 이름이 나오면 실행 담당, 아니면 낱말로 판단."""
@@ -432,6 +547,8 @@ class Brain:
         role = next((r for r, pat in NOUNS.items() if re.search(pat, text, re.I)), None)
         if role is None and re.search(r"검색", text):
             role = "search"
+        if role is None:                             # '건강 담당 불러줘'처럼 담당 이름으로
+            role = next((r for r, v in ROLES.items() if re.search(re.escape(v[0]) + r"\s*담당", text)), None)
         if role:
             here = app.role_pet(role) or app.summon(role=role)
             if not here:
@@ -475,14 +592,15 @@ class Brain:
         more = {"todo": "할 일 추가: 우유 사기 / 할 일 추가: 보고서 금요일까지 / 2번 완료 / 2번 삭제 / 2번 집중 / 2번 마감 내일",
                 "memo": "메모: 회의 내용 / 메모 찾기 회의 / 메모 목록 / 2번 삭제",
                 "reminder": "3시에 회의 알려줘 / 평일 9시에 출근 기록 알려줘 / 50분마다 물 마시기 알려줘 / 알림 목록 / 1번 취소",
-                "pomo": "집중 시작 / 일시정지 / 계속 / 건너뛰기 / 중지 / 얼마나 남았어?",
+                "pomo": "집중 시작 / 일시정지 / 계속 / 건너뛰기 / 중지 / 얼마나 남았어? / 라면 3분 / 10분 타이머 / 타이머 목록 / 타이머 취소",
+                "health": "물 마셨어 / 물 2잔 / 물 한 잔 취소 / 스트레칭 했어 / 오늘 물 몇 잔? / 물 목표 10잔 / 스트레칭 목표 6번",
                 "timebox": "오늘 일정 / 15시에 회의 1시간 일정 추가 / 1번 삭제 / 일정 창 열어줘",
                 "habit": "습관 목록 / 습관 추가: 물 마시기 / 1번 완료 / 1번 삭제",
                 "stats": "오늘 통계 / 이번 주 통계 / 통계 창 열어줘",
                 "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제 / bash: ls -la / bash 중지",
                 "search": "구글: 제주도 맛집 / 파이썬 정규식 검색해줘",
                 "crawl": "크롤링: https://example.com / 크롤링: https://example.com 5페이지 / 크롤링 폴더 열어줘 / 크롤링 중지",
-                "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘",
+                "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘 / 오늘 날씨 / 날씨 지역 부산",
                 "capture": "캡처 / 전체 화면 캡처 / PDF로 만들어줘 / 모두 PDF로 만들어줘 / 텍스트 추출 / 캡처 목록 / 2번 텍스트 추출 / 1번 삭제",
                 "phrase": "명언 보여줘 / 영어 보여줘 / 책 보여줘 / 명언 추가: 시작이 반이다 = 속담 / 영어 추가: Take your time. = 천천히 해. / "
                           "책 추가: 데미안 = 헤르만 헤세 / 영어 회화 목록 / 책 2번 삭제 / 문장 창 열어줘"}[role]

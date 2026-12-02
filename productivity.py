@@ -216,7 +216,7 @@ def repeat_label(rep):
 # ---------------------------------------------------------------- 통계 -----
 class Stats:
     """하루별 기록. {날짜: {pomo, focus_min, active_min, todos_done, distract, apps:{이름: 초}}}"""
-    KEYS = ("pomo", "focus_min", "active_min", "todos_done", "distract", "battles", "meeting_min")
+    KEYS = ("pomo", "focus_min", "active_min", "todos_done", "distract", "battles", "meeting_min", "water", "stretch")
 
     def __init__(self):
         data = load_json(STATS_FILE, {})

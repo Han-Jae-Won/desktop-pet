@@ -241,6 +241,8 @@ class RegionPicker:
 
     def draw(self):
         self.job = None
+        if not self.box or not self.done:        # 그 사이 놓았거나(클릭만) 끝났으면
+            return
         l, t, r, b = self.box
         c = self.canvas
         c.coords(self.rect, l, t, r, b)
