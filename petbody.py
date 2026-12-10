@@ -25,6 +25,7 @@ ROLE_LOOK = {"super": ("👑", "#e0a800"), "todo": ("✅", "#e53935"), "memo": (
              "news": ("📰", "#00897b"), "capture": ("📷", "#5e35b1"), "phrase": ("💬", "#ec407a")}
 TAG_FONT = ("Malgun Gothic", 9, "bold")
 HOVER_MS = 700                 # 마우스를 이만큼 올려 두면 맡은 일 설명
+_TEXT_W = {}                   # 이름표 글 폭 기억: Tk 는 이모지 글꼴을 찾느라 measure 한 번에 20ms 넘게 걸림
 
 
 # ---------------------------------------------------------------- 펫 -------
@@ -556,7 +557,9 @@ class Pet:
             c.delete("all")
             font = self.app.tag_font
             ring_w = int(self.sw * 0.85)
-            tw = font.measure(text) + 16 if s.get("role_tag") else 0
+            if text not in _TEXT_W:
+                _TEXT_W[text] = font.measure(text)
+            tw = _TEXT_W[text] + 16 if s.get("role_tag") else 0
             width = max(ring_w, tw) + 4
             y = 0
             if s.get("role_ring"):

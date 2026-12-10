@@ -16,7 +16,8 @@ from productivity import BOLD, FONT, SMALL, Window, load_json, save_json
 
 PROGRAMS_FILE = os.path.join(prod.DATA_DIR, "programs.json")
 FILE_TYPES = [("프로그램·스크립트", "*.exe *.lnk *.bat *.cmd *.sh *.ps1 *.msc *.url"), ("모든 파일", "*.*")]
-RUN_MODES = {"window": "새 창에서 (창이 남아 있어요)", "output": "결과를 대화 창에 (최대 몇 분, 창 없이)"}
+RUN_MODES = {"window": "새 창에서 (창이 남아 있어요)",
+             "output": f"결과를 대화 창에 (창 없이, 최대 {shell.TIMEOUT}초 · 입력은 못 받아요)"}
 ERROR_CANCELLED = 1223                           # 관리자 권한 창에서 '아니요'
 
 
@@ -271,7 +272,7 @@ class ProgramForm(Window):
             tk.Radiobutton(md, text=text, value=val, variable=self.mode, font=SMALL).pack(anchor="w")
         tip = tk.Label(body, font=SMALL, fg="#777777", justify="left", anchor="w",
                        text="예: git pull · npm run dev · ipconfig · Get-Process | Select -First 5\n"
-                            "여러 줄은 ; (PowerShell·bash) 또는 & (cmd)로 이어요.")
+                            "여러 줄은 ; (PowerShell·bash) 또는 & (cmd)로 이어요. Git Bash 는 ~/.bashrc 의 alias 도 써요.")
         tip.grid(row=8, column=0, columnspan=3, sticky="w", pady=(2, 0))
         self.rows["shell"] += [lab, md, tip]
         self.error = tk.Label(body, font=SMALL, fg="#c62828", anchor="w", justify="left", wraplength=440)

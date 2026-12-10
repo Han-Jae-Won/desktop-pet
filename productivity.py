@@ -973,6 +973,7 @@ class Window:
     title = ""
     topmost = False
     auto_size = True
+    centered = True                 # 주 모니터 가운데 위쪽에 (스스로 자리를 정하는 창은 False)
 
     def __init__(self, app):
         self.app = app
@@ -985,7 +986,8 @@ class Window:
         self.build()
         if self.auto_size:
             self.apply_size()
-        center_on_primary(self.win)
+        if self.centered:
+            center_on_primary(self.win)
         self.win.focus_force()
 
     def apply_size(self):

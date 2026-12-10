@@ -107,6 +107,9 @@ def clean(text):
 
 
 SHELLS = {"bash": "Git Bash", "powershell": "PowerShell", "cmd": "명령 프롬프트(cmd)"}
+# bash -c 는 ~/.bashrc 를 읽지 않아 alias(예: hstart)를 모름. 먼저 읽고 alias 를 켬.
+# alias 는 다음 줄부터 적용되므로 명령은 줄을 바꿔 붙임. .bashrc 의 출력·오류는 숨김.
+BASHRC = 'shopt -s expand_aliases; [ -f ~/.bashrc ] && . ~/.bashrc >/dev/null 2>&1 </dev/null\n'
 
 
 def shell_argv(kind, command):
@@ -119,7 +122,7 @@ def shell_argv(kind, command):
     bash = find_bash()
     if not bash:
         raise FileNotFoundError(NO_BASH)
-    return [bash, "-c", command]
+    return [bash, "-c", BASHRC + command]
 
 
 def run_console(kind, command, cwd=None):
@@ -132,7 +135,7 @@ def run_console(kind, command, cwd=None):
         bash = find_bash()
         if not bash:
             return NO_BASH
-        args = [bash, "-c", command + '\ncode=$?; echo; read -rsn1 -p "[exit code $code] press any key to close "']
+        args = [bash, "-c", BASHRC + command + '\ncode=$?; echo; read -rsn1 -p "[exit code $code] press any key to close "']
     try:
         popen(args, cwd=cwd or os.path.expanduser("~"), creationflags=subprocess.CREATE_NEW_CONSOLE)
     except OSError as e:

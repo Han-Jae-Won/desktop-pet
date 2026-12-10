@@ -578,8 +578,9 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             for b in list(self.balls):
                 if not b.hidden:
                     b.update()
-            if self.snow:                       # 모니터별 눈을 한 틱에 하나씩 번갈아 갱신
-                self.snow[self.n % len(self.snow)].update(len(self.snow))
+            if self.snow and self.n % 2 == 0:   # 눈은 천천히 내려서 두 틱에 한 번이면 충분 (CPU 절반)
+                k = len(self.snow)                  # 모니터별 눈을 번갈아 갱신
+                self.snow[(self.n // 2) % k].update(2 * k)
             for p in list(self.pets):
                 if p.auto_hidden:
                     continue

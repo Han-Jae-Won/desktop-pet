@@ -116,7 +116,7 @@ LINK_RE = re.compile(r"https?://[^\s<>\"']+|(?:[A-Za-z]:\\|%[A-Za-z_]+%\\)[^\s<>
 UNDO = re.compile(r"\s*(?:방금\s*(?:지운\s*(?:거|것)?\s*)?|지운\s*(?:거|것)\s*)?(?:되돌려|되살려|살려|복구해|원래대로)\S*(?:\s*(?:줘|주세요|줄래))?[.!~?]*\s*"
                   r"|\s*(?:삭제|지우기)\s*(?:취소|되돌리기)\S*[.!~?]*\s*|\s*실행\s*취소[.!~?]*\s*")
 HELP_ASK = re.compile(r"도움말|도와줘|뭘? ?할 수 있|사용법|어떻게\s*(?:써|사용)")
-HELP_TOPICS = ["할 일", "메모", "알림", "뽀모도로", "건강", "실행", "캡처", "문장"]   # 슈퍼 비서 도움말 아래 단추
+ALL_ASK = re.compile(r"전체\s*(?:기능|도움말)|모든\s*기능|기능\s*(?:전체|목록|다\s*보여|모아)|뭐\s*뭐\s*할\s*수")
 # 담당별 도움말: (한 줄 소개, [(이렇게 말하면, 이렇게 돼요)], 알아 두면 좋은 것)
 HELP = {
     "todo": ("해야 할 일을 적어 두고, 끝내면 지워 드려요.", [
@@ -546,7 +546,7 @@ class Brain:
         snooze = self.snooze(text, role, pet)
         if snooze is not None:
             return snooze
-        out = None if HELP_ASK.search(text) and not is_add(text) else \
+        out = None if (HELP_ASK.search(text) or ALL_ASK.search(text)) and not is_add(text) else \
             self.tools(text, role, pet)              # 타이머·물·클립보드·날씨 ('날씨 도움말'은 도움말로)
         if out is None:
             out = self.super(text, pet) if role == SUPER else [(None, self.specialist(text, role))]
@@ -806,12 +806,14 @@ class Brain:
         small = self.small_talk(text)
         if small:
             return small
+        if not is_add(text) and ALL_ASK.search(text):
+            return self.help_all()
         if not is_add(text) and HELP_ASK.search(text):
             topic = self.help_topic(text)
-            if topic and topic != role:
-                boss = self.app.super_pet()
-                return (f"그건 {ROLES[topic][0]} 담당 일이에요." + (f" 슈퍼 비서 {boss.species}에게 "
-                        f"'{ROLES[topic][0]} 도움말'이라고 물어보세요!" if boss else ""))
+            if topic and topic != role:                   # 다른 담당 도움말도 보여 주고, 누가 맡았는지 알려 줌
+                p = self.app.role_pet(topic)
+                who = f"{p.name}가 맡고 있어요. 그 친구나 슈퍼 비서에게 말해 주세요." if p else "슈퍼 비서에게 말해 주세요."
+                return self.help(topic, asked_super=True) + f"\n({ROLES[topic][0]} 일은 {who})"
             return self.help(role)
         want = self.detect(text, role)
         if want and want != role:
@@ -821,6 +823,8 @@ class Brain:
         return self.run(role, text, plain=want is None)
 
     def super(self, text, pet):
+        if not is_add(text) and ALL_ASK.search(text):
+            return [(None, self.help_all())]
         if not is_add(text) and HELP_ASK.search(text):
             topic = self.help_topic(text)
             if topic:
@@ -938,7 +942,7 @@ class Brain:
         """쉬운 도움말: 무엇을 하는지 한 줄, '이렇게 말하면 → 이렇게 돼요', 알아 두면 좋은 것."""
         if role == SUPER:
             here = [f"{ROLES[r][0]}({p.species})" for r in ROLES for p in [self.app.role_pet(r)] if p]
-            self.suggestions = [(t, f"{t} 도움말") for t in HELP_TOPICS[:4]]
+            self.suggestions = [("📚 전체 기능", "전체 기능 도움말")] + self.help_buttons()
             self.suggest_title = "자세히 보기:"
             return "\n".join([
                 "저는 슈퍼 비서예요. 하고 싶은 일을 편하게 말하면, 그 일을 맡은 친구를 불러서 해 줘요.",
@@ -957,10 +961,12 @@ class Brain:
                 "· 못 알아들으면 아래에 고를 수 있는 단추가 나와요",
                 "· 바탕화면 빈 곳을 더블클릭하면 친구들이 멈춰요 (다시 더블클릭하면 움직여요)",
                 "",
-                "📖 더 자세히: '할 일 도움말', '알림 도움말'처럼 물어보세요. (아래 단추도 있어요)",
+                "📖 더 자세히: '할 일 도움말', '알림 도움말'처럼 물어보세요. 모든 기능은 '전체 기능 도움말' (아래 단추도 있어요)",
                 "지금 화면의 담당: " + (", ".join(here) if here else "아직 없어요"),
             ])
         intro, examples, tip = HELP[role]
+        self.suggestions = [("📚 전체 기능", "전체 기능 도움말")] + self.help_buttons(skip=role)
+        self.suggest_title = "다른 도움말:"
         lines = [f"저는 {ROLES[role][0]} 담당이에요. {intro}", "", "💬 이렇게 말해 보세요"]
         for s, d in examples:
             lines += [f"· {s}", f"    → {d}"]
@@ -968,6 +974,40 @@ class Brain:
         if not asked_super:
             lines.append("지우거나 바꿀 땐 먼저 물어봐요. 다른 일은 왕관 쓴 슈퍼 비서에게 말해 주세요.")
         return "\n".join(lines)
+
+    def help_all(self):
+        """전체 기능 한눈에: 맡은 일마다 한 줄 + 예문(누르면 입력 칸에), 그 밖의 쓰는 법."""
+        from petbody import ROLE_LOOK
+        self.suggestions = self.help_buttons()
+        self.suggest_title = "담당별 자세히:"
+        lines = ["📚 전체 기능이에요. 초록 밑줄 예문을 누르면 입력 칸에 들어가요.", "", "💬 이렇게 말해 보세요"]
+        for r, (label, what, _) in ROLES.items():
+            says = " / ".join(s for s, _ in HELP[r][1][:2])
+            lines.append(f"· {says}  → {ROLE_LOOK.get(r, ('', ''))[0]} {label}: {what}")
+        lines += ["· 오늘 브리핑 / 모두 모여  → 👑 슈퍼 비서: 무엇이든 받아 담당 친구를 불러요",
+                  "· 되돌려줘  → 방금 지운 할 일·메모·알림 되살리기",
+                  "· 말 등록: 퇴근 = 오늘 브리핑  → 자주 쓰는 말 줄이기",
+                  "",
+                  "🖱 펫 다루기",
+                  "· 클릭: 대화 창 · 오른쪽 클릭: 맡은 일 바로가기와 메뉴 (실행 담당은 ★기본 프로그램 실행)",
+                  "· 마우스를 올려 두면 맡은 일 설명 · 발밑 이름표와 색 고리로 담당 구분",
+                  "· 끌어서 옮기기 · 오른쪽 클릭 > 이름 붙이기 / 이 친구만 멈추기 / 여기 머무르기",
+                  "· 바탕화면 빈 곳 더블클릭: 모두 멈춤 / 다시 움직임",
+                  "",
+                  "⚙ 트레이 아이콘",
+                  "· 클릭: 숨기기/보이기 · 오른쪽 클릭: 설정, 프로그램 실행, 백업, 친구 추가",
+                  "· 설정 > 생산성 설정: 창 크기, 뽀모도로 시간, 물 목표 등",
+                  "",
+                  "⌨ 대화 창",
+                  "· ↑/↓ 보낸 말 다시 쓰기 · Esc 입력 지우기 · 목록 번호(1.) 누르면 '1번' 입력"]
+        return "\n".join(lines)
+
+    @staticmethod
+    def help_buttons(skip=None):
+        """맡은 일마다 '…도움말' 단추 [(아이콘 이름, 보낼 말)]."""
+        from petbody import ROLE_LOOK
+        return [(f"{ROLE_LOOK.get(r, ('', ''))[0]} {label}".strip(), f"{label} 도움말")
+                for r, (label, _, _) in ROLES.items() if r != skip]
 
     def help_topic(self, text):
         """'할 일 도움말', '타이머 어떻게 써?' -> 담당 (없으면 None)."""
@@ -1807,12 +1847,13 @@ class ChatWindow(Window):
     """펫을 왼쪽 클릭하면 열리는 대화 창 (펫마다 하나). 크기는 설정(chat_w, chat_h), 끌어서 바꾸면 기억."""
     title = "대화"
     auto_size = False
+    centered = False                 # 펫이 있는 모니터의 가운데에 스스로 놓음 (place_centered)
 
     def __init__(self, app, pet):
         self.pet = pet
         self.hint_role = None
         super().__init__(app)
-        self.place_near()
+        self.place_centered()
         self.win.attributes("-topmost", True)        # 열릴 때만 맨 앞으로
         self.win.after(300, self.drop_topmost)
         self.entry.focus_set()
@@ -1866,7 +1907,7 @@ class ChatWindow(Window):
     def chat_size(self, area):
         s = self.app.settings
         l, t, r, b = area
-        return min(s.get("chat_w", 420), r - l - 20), min(s.get("chat_h", 520), b - t - 20)
+        return min(s.get("chat_w", 800), r - l - 20), min(s.get("chat_h", 800), b - t - 20)
 
     def apply_chat_size(self):
         x, y = self.pet.center()
@@ -1891,18 +1932,20 @@ class ChatWindow(Window):
             s["chat_w"], s["chat_h"] = w, h
             self.app.save_settings()
 
-    def place_near(self):
-        """펫 옆, 그 모니터 안에 (설정한 크기로)."""
+    def place_centered(self):
+        """펫이 있는 모니터의 가운데에 (설정한 크기로). 다른 대화 창이 열려 있으면 조금씩 비켜서."""
         self.win.update_idletasks()
         x, y = self.pet.center()
         l, t, r, b = self.app.work_area(x, y)
         w, h = self.chat_size((l, t, r, b))
-        left = x + self.pet.sw / 2 + 20
-        if left + w > r:
-            left = x - self.pet.sw / 2 - 20 - w
-        left = max(l, min(left, r - w))
-        top = max(t, min(y - h / 2, b - h))
-        self.win.geometry(f"{int(w)}x{int(h)}+{int(left)}+{int(top)}")
+        others = sum(1 for c in self.app.chats.values() if c is not self and c.alive())
+        step = 30 * (others % 6)
+        left = max(l, min((l + r - w) / 2 + step, r - w))
+        top = max(t, min((t + b - h) / 2 + step, b - h))
+        geo = f"{int(w)}x{int(h)}+{int(left)}+{int(top)}"
+        self.win.geometry(geo)
+        self.win.update_idletasks()
+        self.win.after(1, lambda: self.alive() and self.win.geometry(geo))    # 창이 뜬 뒤 Windows 가 옮기지 않게
         self.size_job = None
         self.win.after(400, lambda: setattr(self, "placed", True))    # 처음 놓을 때는 기억하지 않음
         self.win.bind("<Configure>", self.on_resize, add="+")
@@ -1931,11 +1974,21 @@ class ChatWindow(Window):
             self.sugg_shown = sugg
             for c in self.sugg.winfo_children():
                 c.destroy()
-            if sugg:
+            if sugg and len(sugg) <= 4:                       # 몇 개면 제목과 한 줄에
                 tk.Label(self.sugg, text=title, font=SMALL, fg="#8a4b00").pack(side="left", padx=(0, 4))
-            for label, send in sugg:
-                tk.Button(self.sugg, text=label, font=SMALL, relief="groove", bg="#fff4e0",
-                          command=lambda s=send: self.use_hint(s)).pack(side="left", padx=(0, 4), pady=(4, 0))
+                for label, send in sugg:
+                    tk.Button(self.sugg, text=label, font=SMALL, relief="groove", bg="#fff4e0",
+                              command=lambda s=send: self.use_hint(s)).pack(side="left", padx=(0, 4), pady=(4, 0))
+            elif sugg:                                        # 많으면 제목 아래에 다섯 개씩 줄바꿈
+                tk.Label(self.sugg, text=title, font=SMALL, fg="#8a4b00").pack(anchor="w", pady=(4, 0))
+                box = tk.Frame(self.sugg)
+                box.pack(fill="x")
+                for c in range(5):
+                    box.columnconfigure(c, weight=1, uniform="s")
+                for i, (label, send) in enumerate(sugg):
+                    tk.Button(box, text=label, font=SMALL, relief="groove", bg="#fff4e0",
+                              command=lambda s=send: self.use_hint(s)).grid(row=i // 5, column=i % 5, sticky="ew",
+                                                                           padx=(0, 4), pady=(2, 0))
         self.log.config(state="normal")
         self.log.delete("1.0", "end")
         for t in self.log.tag_names():
