@@ -185,6 +185,7 @@ HELP = {
         ("1번 실행", "번호로 켜요"),
         ("실행", "번호를 물어봐요 ('네'라고 하면 ★기본 프로그램)"),
         ("2번 기본으로", "기본 프로그램으로 정해요"),
+        ("쉘 등록: 업데이트 = git pull", "쉘 명령을 이름 붙여 등록해요 (파워쉘 등록:, cmd 등록: 도 돼요)"),
         ("bash: ls -la", "bash 명령을 실행하고 결과를 보여 줘요 (Git 설치 필요)"),
         ("bash 중지", "돌고 있는 명령을 멈춰요")],
         "실행 담당을 오른쪽 클릭하면 ★기본 프로그램이 바로 켜져요 (메뉴는 Shift+오른쪽 클릭이나 이름표 오른쪽 클릭)."),
@@ -223,7 +224,7 @@ HELP = {
 NOUNS = {   # 담당을 알아보는 낱말
     "todo": r"할\s?일|투두|todo", "memo": r"메모", "reminder": r"알림|리마인더",
     "pomo": r"뽀모도로|뽀모|집중|타이머", "timebox": r"일정|스케줄|시간표",
-    "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행",
+    "habit": r"습관", "stats": r"통계|기록", "run": r"프로그램|실행|쉘\s*명령|셸\s*명령|(?:쉘|셸|파워\s*쉘|파워\s*셸|powershell|cmd)\s*(?:명령\s*)?(?:추가|등록)",
     "search": r"구글|인터넷\s*검색|웹\s*검색", "crawl": r"크롤링|크롤|스크랩", "news": r"뉴스|헤드라인",
     "health": r"스트레칭|체조|물\s*(?:몇|목표|기록)",
     "capture": r"캡처|캡쳐|스크린샷|(?:텍스트|글자)\s*(?:추출|인식)|ocr|pdf",
@@ -1433,6 +1434,10 @@ class Brain:
     def do_run(self, text, plain):
         app, store = self.app, self.app.programs
         items, noun = store.items, NOUNS["run"]
+        m = re.match(r"\s*(쉘|셸|파워\s*쉘|파워\s*셸|powershell|cmd)\s*(?:명령\s*)?(?:추가|등록)(?:\s*[:：]\s*|\s+|$)(.*)",
+                     text, re.S | re.I)
+        if m:
+            return self.shell_add(m.group(1), m.group(2).strip())
         m = re.match(r"\s*(?:프로그램|실행)(?:을|를|에)?\s*(?:추가|등록|저장)(?:\s*[:：]\s*|\s+|$)(.*)", text, re.S)
         if m:
             body = re.sub(r"^(?:해|해줘|해주세요|할래|하기|하자|줘)[.!~?]*$", "", m.group(1).strip())
@@ -1516,6 +1521,26 @@ class Brain:
                 return "여러 개가 있어요. 번호로 말해 주세요.\n" + self.numbered(hits, lambda i: i["name"])
             return f"'{q}'은(는) 등록되지 않은 프로그램이에요. '프로그램 등록'이라고 하면 등록 창을 열게요."
         return self.unknown("run")
+
+    def shell_add(self, word, body):
+        """'쉘 등록: 이름 = 명령' (새 창에서 실행). 비었으면 쉘 명령 등록 창."""
+        app = self.app
+        kind = "powershell" if re.search(r"파워|power", word, re.I) else "cmd" if word.lower() == "cmd" else "bash"
+        body = re.sub(r"^(?:해|해줘|해주세요|할래|하기|줘)[.!~?]*$", "", body)
+        if not body:
+            app.open_window("programs").open_form(kind="shell")
+            return "쉘 명령 등록 창을 열었어요. 명령과 셸을 골라 저장해 주세요."
+        name, sep, cmd = body.partition("=")
+        if not sep:
+            return "'이름 = 명령'으로 적어 주세요. 예: 쉘 등록: 업데이트 = git pull"
+        name, cmd = name.strip(), cmd.strip()
+        why = app.programs.shell_problem(name, cmd)
+        if why:
+            return why
+        app.programs.add_shell(name, cmd, kind)
+        app.after_program_change()
+        return (f"'{name}'을(를) {shell.SHELLS[kind]} 명령으로 등록했어요. '{name} 실행'이라고 말해 주세요.\n"
+                "작업 폴더나 '결과를 대화 창에'는 프로그램 등록 창의 '수정'에서 바꿔요.")
 
     def program_add(self, body):
         """'이름 = 위치' 또는 위치만. 비었으면 등록 창을 엶."""

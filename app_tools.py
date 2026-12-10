@@ -22,6 +22,21 @@ class ToolsMixin:
     def run_program(self, it, tell=False):
         """등록한 프로그램 실행. 실행 담당(없으면 다른 친구)이 말해 줌. 반환: 문제(문자열) 또는 None.
         tell: 문제가 있으면 트레이 알림으로도 알림 (메뉴에서 실행했을 때)."""
+        if it.get("kind") == "shell" and it.get("mode") == "output":     # 결과를 실행 담당 대화 창에
+            p = self.role_pet("run") or self.super_pet() or self.pick_holder()
+            cwd = os.path.expandvars(it["cwd"]) if it["cwd"] else None
+            if cwd and not os.path.isdir(cwd):
+                why = f"'{it['name']}'의 작업 폴더를 찾을 수 없어요: {cwd}"
+            elif not p:
+                why = "결과를 보여 줄 친구가 화면에 없어요."
+            else:
+                msg = self.start_bash(it["cmd"], p, kind=it["shell"], cwd=cwd)
+                why = None if msg.startswith("실행 중") else msg
+                if not why:
+                    p.say(f"{it['name']} 실행 중… 결과는 대화 창에!", 90)
+            if why and tell:
+                self.notify(why, "데스크톱 펫 - 프로그램 실행")
+            return why
         why = self.programs.run(it)
         why = bot.josa(why) if why else None
         p = self.role_pet("run") or self.pick_holder()
@@ -37,7 +52,7 @@ class ToolsMixin:
         return why
 
     # ----- bash 명령 (shell.py)
-    def start_bash(self, cmd, pet, worker=None):
+    def start_bash(self, cmd, pet, worker=None, kind="bash", cwd=None):
         """bash 명령을 뒤에서 실행하고 끝나면 그 대화에 출력을 적음. 반환: 바로 할 대답."""
         if self.bash_job:
             return f"아직 다른 명령이 돌고 있어요: {self.bash_job.command}\n'bash 중지'라고 하면 멈춰요."
@@ -49,7 +64,8 @@ class ToolsMixin:
         try:
             # 작업 스레드에서 끝나므로 tk 스레드로 넘김
             self.bash_job = holder["job"] = shell.Job(
-                cmd, lambda job: self.tasks.put(lambda: self.bash_done(job, pet, worker)), progress=progress)
+                cmd, lambda job: self.tasks.put(lambda: self.bash_done(job, pet, worker)), progress=progress,
+                kind=kind, cwd=cwd)
         except OSError as e:
             return str(e) if isinstance(e, FileNotFoundError) else f"bash를 실행하지 못했어요: {e.strerror or e}"
         job = self.bash_job

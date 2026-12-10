@@ -122,7 +122,7 @@ class Pet:
         self.canvas.bind("<Enter>", self.hover_start)
         self.canvas.bind("<Leave>", self.hover_stop)
         self.tag_win = None                       # 발밑 이름표 창 (따로 띄움: 펫 그림 자리를 건드리지 않게)
-        self.tag_key = self.tag_geo = None
+        self.tag_key = self.tag_geo = self.tag_work = None
 
         self.place()
         self.win.update_idletasks()
@@ -571,7 +571,9 @@ class Pet:
             self.tag_size = (width, max(y, 12))
             self.tag_geo = None
         width, height = self.tag_size
-        geo = (int(self.x - width / 2), int(self.y + self.y_off - 5))
+        if self.tag_work is None or self.t % 50 == 0:       # 작업 표시줄을 가리지 않게 (가끔만 다시 잼)
+            self.tag_work = monitor_info(self.x, self.y - 5)[1]
+        geo = (int(self.x - width / 2), int(min(self.y + self.y_off - 5, self.tag_work[3] - height)))
         old = self.tag_geo
         if old is not None and geo != old and self.t % 2 and abs(geo[0] - old[0]) < 8 and geo[1] == old[1]:
             return                                    # 걸을 땐 두 틱에 한 번만 옮김 (창 옮기기가 무거워서)
@@ -646,6 +648,7 @@ class Pet:
 
     def send_to_monitor(self, mon):
         """다른 모니터 가운데 위에서 떨어지게."""
+        self.tag_work = None
         l, t, r, b = mon
         if self.battle:
             self.battle.cancel()

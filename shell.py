@@ -106,18 +106,50 @@ def clean(text):
     return text if len(text) <= SHOW_CHARS else "…(앞부분 생략)\n" + text[-SHOW_CHARS:]
 
 
-class Job:
-    """bash 명령 하나. 끝나면 done(job) 을 작업 스레드에서 부름."""
+SHELLS = {"bash": "Git Bash", "powershell": "PowerShell", "cmd": "명령 프롬프트(cmd)"}
 
-    def __init__(self, command, done, cwd=None, timeout=TIMEOUT, progress=None):
-        """progress(글): 출력이 나올 때마다 작업 스레드에서 부름 (실시간 출력 창용)."""
-        self.command, self.done, self.progress = command, done, progress
-        self.started = time.time()
-        self.code, self.output, self.why = None, "", None       # why: "timeout" / "stop"
+
+def shell_argv(kind, command):
+    """명령을 출력 받으며 실행할 인자. PowerShell·cmd 는 UTF-8 로 내보내게 함."""
+    if kind == "powershell":
+        return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command]
+    if kind == "cmd":
+        return ["cmd.exe", "/d", "/s", "/c", "chcp 65001>nul & " + command]
+    bash = find_bash()
+    if not bash:
+        raise FileNotFoundError(NO_BASH)
+    return [bash, "-c", command]
+
+
+def run_console(kind, command, cwd=None):
+    """새 콘솔 창에서 실행하고 끝나도 창을 남겨 둠. 반환: 문제(문자열) 또는 None."""
+    if kind == "powershell":
+        args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command", command]
+    elif kind == "cmd":
+        args = ["cmd.exe", "/d", "/k", command]
+    else:
         bash = find_bash()
         if not bash:
-            raise FileNotFoundError(NO_BASH)
-        self.proc = popen([bash, "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            return NO_BASH
+        args = [bash, "-c", command + '\ncode=$?; echo; read -rsn1 -p "[exit code $code] press any key to close "']
+    try:
+        popen(args, cwd=cwd or os.path.expanduser("~"), creationflags=subprocess.CREATE_NEW_CONSOLE)
+    except OSError as e:
+        return f"{SHELLS.get(kind, kind)}를 실행하지 못했어요: {e.strerror or e}"
+    return None
+
+
+class Job:
+    """셸 명령 하나 (기본 bash). 끝나면 done(job) 을 작업 스레드에서 부름."""
+
+    def __init__(self, command, done, cwd=None, timeout=TIMEOUT, progress=None, kind="bash"):
+        """progress(글): 출력이 나올 때마다 작업 스레드에서 부름 (실시간 출력 창용).
+        kind: bash / powershell / cmd"""
+        self.command, self.done, self.progress, self.kind = command, done, progress, kind
+        self.started = time.time()
+        self.code, self.output, self.why = None, "", None       # why: "timeout" / "stop"
+        self.proc = popen(shell_argv(kind, command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, cwd=cwd or os.path.expanduser("~"),
                           creationflags=subprocess.CREATE_NO_WINDOW)
         self.timer = threading.Timer(timeout, lambda: self.kill("timeout"))
@@ -157,12 +189,23 @@ class Job:
     def report(self):
         head = {"timeout": f"{TIMEOUT}초가 넘어서 멈췄어요.", "stop": "멈췄어요."}.get(
             self.why, "실행했어요." if self.code == 0 else f"실패했어요. (종료 코드 {self.code})")
-        return f"$ {self.command}\n{head}" + (f"\n{self.output}" if self.output else "\n(출력 없음)")
+        prompt = {"powershell": "PS>", "cmd": ">"}.get(self.kind, "$")
+        return f"{prompt} {self.command}\n{head}" + (f"\n{self.output}" if self.output else "\n(출력 없음)")
 
 
 def split_args(args):
     """실행 옵션을 나눔 (따옴표로 묶은 것은 하나로, 역슬래시는 그대로)."""
     return [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', args)]
+
+
+def run_ps1(path, args=""):
+    """.ps1 을 새 PowerShell 창에서 실행 (끝나도 창을 남김)."""
+    try:
+        popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File", path] + split_args(args),
+              cwd=os.path.dirname(path), creationflags=subprocess.CREATE_NEW_CONSOLE)
+    except OSError as e:
+        return f"PowerShell을 실행하지 못했어요: {e.strerror or e}"
+    return None
 
 
 def run_script(path, args=""):
