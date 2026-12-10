@@ -13,7 +13,7 @@ MAX_RESTING = 60             # 쉬는 친구 보관 수 (그룹마다 키운 친
 DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모니터에선 숨기
                     "break_reminder": True,    # 오래 일하면 휴식 알림
                     "break_minutes": 50,
-                    "season": "auto",          # auto(12~2월 눈, 12월 산타 모자) / on / off
+                    "season": "auto",          # 산타 모자: auto(12월) / on / off
                     "pomo_focus": 25,          # 뽀모도로: 집중 / 짧은 휴식 / 긴 휴식(4번마다), 분
                     "pomo_break": 5,
                     "pomo_long": 15,
@@ -101,13 +101,10 @@ BREAK_COUNTS_SECONDS = 300 # 이만큼 자리를 비우면 휴식한 것으로 �
 
 
 def season_now(mode):
-    """(눈 내림, 산타 모자)"""
-    if mode == "on":
-        return True, True
-    if mode == "off":
-        return False, False
-    month = time.localtime().tm_mon
-    return month in (12, 1, 2), month == 12
+    """산타 모자를 쓸지 (auto 면 12월). 눈 내리기는 화면 합성(GPU)을 많이 써서 뺐음."""
+    if mode in ("on", "off"):
+        return mode == "on"
+    return time.localtime().tm_mon == 12
 
 
 def is_night():

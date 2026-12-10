@@ -1,4 +1,4 @@
-"""공, 대결, 눈 내리기"""
+"""공, 대결"""
 import math
 import random
 import tkinter as tk
@@ -347,65 +347,3 @@ class Battle:
         if msg:
             other = self.a if self.a.state == "ground" and self.a.battle is None else self.b
             other.say(msg, 40)
-
-
-# ---------------------------------------------------------------- 눈 -------
-WS_EX_TRANSPARENT, WS_EX_LAYERED = 0x20, 0x80000
-
-
-class SnowLayer:
-    """모니터 하나를 덮는 투명 창(클릭 통과)에 내리는 눈.
-    성능 메모: Tk 캔버스는 움직인 아이템들을 '한 사각형으로 묶어' 다시 그려서, 눈송이가
-    화면 곳곳에 있으면 매번 모니터 전체를 다시 그림(4K에서 프레임당 ~40ms).
-    눈송이 하나 옮길 때마다 바로 그리게 하면 그 작은 영역만 다시 그려서 훨씬 가벼움."""
-
-    def __init__(self, app, rect):
-        self.rect = rect
-        L, T, R, B = rect
-        self.w, self.h = R - L, B - T
-        self.hidden = False
-        self.win = tk.Toplevel(app.root)
-        self.win.overrideredirect(True)
-        self.win.attributes("-topmost", True)
-        self.win.attributes("-transparentcolor", KEY)
-        self.win.configure(bg=KEY)
-        self.win.geometry(f"{self.w}x{self.h}+{L}+{T}")
-        self.wins = [self.win]
-        self.canvas = tk.Canvas(self.win, width=self.w, height=self.h, bg=KEY,
-                                highlightthickness=0, bd=0)
-        self.canvas.pack()
-        self.flakes = []        # [아이템, x, y, 낙하 속도, 흔들림 위상, 크기]
-        scale = max(1, round(self.h / 1080))
-        for _ in range(max(8, self.w * self.h // 350000)):
-            s = random.choice((4, 5, 5, 6, 7)) * scale
-            x, y = random.uniform(0, self.w), random.uniform(0, self.h)
-            item = self.canvas.create_rectangle(x, y, x + s, y + s, fill="#ffffff",
-                                                outline="#a9c1d9")
-            self.flakes.append([item, x, y, random.uniform(0.5, 1.2) * scale * s / 5,
-                                random.uniform(0, 6.28), s])
-        self.win.update_idletasks()
-        hwnd = user32.GetParent(self.win.winfo_id()) or self.win.winfo_id()
-        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-                              | WS_EX_TRANSPARENT | WS_EX_LAYERED)
-
-    def update(self, steps):
-        """steps 틱만큼 한 번에 진행 (모니터들을 번갈아 갱신하므로)."""
-        if self.hidden:
-            return
-        c = self.canvas
-        for f in self.flakes:
-            f[2] += f[3] * steps
-            f[4] += 0.05 * steps
-            if f[2] > self.h:
-                f[2], f[1] = -f[5], random.uniform(0, self.w)
-            x = f[1] + 14 * math.sin(f[4])
-            c.coords(f[0], x, f[2], x + f[5], f[2] + f[5])
-            c.update_idletasks()            # 이 눈송이 자리만 바로 다시 그리기
-
-    def set_visible(self, on):
-        self.hidden = not on
-        self.win.deiconify() if on else self.win.withdraw()
-
-    def destroy(self):
-        self.win.destroy()

@@ -10,7 +10,7 @@
   config.py     저장 파일 위치, 기본 설정, 상수, 계절·밤
   art.py        도트·캐릭터 그림, 그룹, 캐릭터별 애니메이션, 성장 단계, 효과 그림
   petbody.py    Pet: 펫 한 마리 (움직임, 말풍선, 곡예, 술래잡기, 오른쪽 클릭 메뉴)
-  toys.py       Ball, Battle, SnowLayer
+  toys.py       Ball, Battle
   autostart.py  Windows 시작 시 실행, 한 번만 실행
   app_tray.py   TrayMixin   트레이 메뉴, 설정 저장/적용, 보조 창 열기
   app_focus.py  FocusMixin  뽀모도로, 조용히, 회의, 목표, 건강 알림, 퇴근, 타임박싱, 습관
@@ -55,7 +55,7 @@ from winapi import (HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, all_mo
 from config import AWAY_SECONDS, BREAK_COUNTS_SECONDS, HEALTH, ROLE_TIP_SECONDS, season_now  # noqa: E402
 from art import (CROWN, CROWN_PAL, HEART, HEART_PAL, NOTE, NOTE_PAL, SPR_H, STAR, STAR_PAL,  # noqa: E402
                  TICK, build_fx_images, grid_image)
-from toys import Ball, SnowLayer  # noqa: E402
+from toys import Ball  # noqa: E402
 from autostart import RESTART_FLAG, already_running, relaunch  # noqa: E402
 from app_tray import TrayMixin  # noqa: E402
 from app_focus import FocusMixin  # noqa: E402
@@ -85,12 +85,11 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.pets = []
         self.balls = []
         self.battles = []
-        self.snow = []                    # 모니터별 눈 레이어
         self.visible = True
         self.closed = False
         self.tasks = queue.Queue()        # 트레이 스레드 -> tk 스레드
         self.settings = self.load_settings()
-        self.snow_on, self.hat_on = season_now(self.settings["season"])
+        self.hat_on = season_now(self.settings["season"])
         self.fullscreen = None            # 전체 화면 창이 있는 모니터 영역
         self.alerts = alerts.Alerts(self)  # 알림 팝업 (미루기 단추)
         self.frozen = False               # 바탕화면 더블클릭으로 멈춤
@@ -177,8 +176,6 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.tray = self.make_tray()
         self.tray.run_detached()
         self.root.after(1500, self.welcome)
-        if self.snow_on:
-            self.root.after(500, self.start_snow)
         self.root.after(TICK, self.loop)
 
     def welcome(self):
@@ -215,12 +212,6 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             hide = self.in_fullscreen(b.x, b.y) or self.meeting_hide()
             if hide != b.hidden and self.visible:
                 b.set_visible(not hide)
-        for layer in self.snow:
-            L, T, R, B = layer.rect
-            hide = (self.in_fullscreen((L + R) / 2, (T + B) / 2) or not self.visible
-                    or self.meeting_hide())
-            if hide != layer.hidden:
-                layer.set_visible(not hide)
 
     # ----- 2. 자리 비움 / 휴식 알림
     def check_away(self):
@@ -323,32 +314,10 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
     def set_season(self, mode):
         self.settings["season"] = mode
         self.save_settings()
-        snow, hat = season_now(mode)
-        if snow and not self.snow_on:
-            self.start_snow()
-        elif not snow and self.snow_on:
-            self.stop_snow()
-        self.snow_on, self.hat_on = snow, hat
+        hat = self.hat_on = season_now(mode)
         for p in self.pets:
             p.set_hat(hat)
         self.tray.update_menu()
-
-    def start_snow(self):
-        self.stop_snow()
-        self.snow = [SnowLayer(self, r) for r in all_monitors()]
-        self.snow_on = True
-        for p in self.pets:                 # 눈은 펫·공보다 뒤에
-            p.keep_on_top()
-        for b in self.balls:
-            user32.SetWindowPos(b.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
-        self.check_fullscreen()
-
-    def stop_snow(self):
-        for layer in self.snow:
-            layer.destroy()
-        self.snow = []
-        self.snow_on = False
 
     # ----- 9. 뽀모도로
     POMO_LABEL = {"focus": "집중", "break": "휴식", "long": "긴 휴식"}
@@ -538,9 +507,6 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                 self.last_second = now
                 self.second_tick()
             if not self.visible:
-                for layer in self.snow:
-                    if not layer.hidden:
-                        layer.set_visible(False)
                 self.root.after(TICK * 5, self.loop)
                 return
             if self.n % 5 == 0:
@@ -548,8 +514,8 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             if self.n % 30 == 0:                # 1초마다: 전체 화면·자리 비움 확인
                 self.check_fullscreen()
                 self.check_away()
-            if self.n % 70 == 0:                # 겹치는 순서: 눈 < 공 < 펫
-                for w in [w for l in self.snow for w in l.wins] + [b.win for b in self.balls]:
+            if self.n % 70 == 0:                # 겹치는 순서: 공 < 펫
+                for w in [b.win for b in self.balls]:
                     h = user32.GetParent(w.winfo_id()) or w.winfo_id()
                     user32.SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0,
                                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
@@ -558,8 +524,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             if self.n % 1000 == 0:              # 30초마다 자동 저장
                 self.save()
             if self.n % 18000 == 0 and self.settings["season"] == "auto":
-                snow, hat = season_now("auto")  # 날짜가 바뀌어 계절이 바뀌었으면 반영
-                if (snow, hat) != (self.snow_on, self.hat_on):
+                if season_now("auto") != self.hat_on:   # 달이 바뀌었으면 모자 반영
                     self.set_season("auto")
             if not self.away and not self.quiet() and random.random() < 1 / 1500:
                 self.start_chase()                              # 가끔 저절로 술래잡기
@@ -578,9 +543,6 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             for b in list(self.balls):
                 if not b.hidden:
                     b.update()
-            if self.snow and self.n % 2 == 0:   # 눈은 천천히 내려서 두 틱에 한 번이면 충분 (CPU 절반)
-                k = len(self.snow)                  # 모니터별 눈을 번갈아 갱신
-                self.snow[(self.n // 2) % k].update(2 * k)
             for p in list(self.pets):
                 if p.auto_hidden:
                     continue

@@ -24,7 +24,7 @@ python build.py          # -> dist\DesktopPets.exe
 |---|---|
 | `pet.pyw` | 진입점 + App 뼈대 (초기화, 매 틱 루프, 1초 일, 단축키, 얼음, 종료) |
 | `winapi.py` · `config.py` · `art.py` | Win32 도우미 · 저장 위치와 기본 설정 · 캐릭터 그림·그룹·애니메이션(`CHAR_ANIM`) |
-| `petbody.py` · `toys.py` | 펫 한 마리(이동·벽 타기·곡예·말풍선) · 공·대결·눈 |
+| `petbody.py` · `toys.py` | 펫 한 마리(이동·벽 타기·곡예·말풍선) · 공·대결 |
 | `app_*.py` | App 기능 묶음: `app_tray`(트레이·설정), `app_focus`(뽀모도로·회의·건강), `app_work`(메모·할 일·알림), `app_tools`(실행·bash·인터넷·캡처), `app_fun`(타이머·날씨·글귀), `app_pets`(역할·대화·저장) |
 | `backup.py` · `alerts.py` · `desktop.py` · `autostart.py` | 기록 백업·복원 · 알림 팝업 · 바탕화면 더블클릭 · 시작 시 실행 |
 | `productivity.py` | 할 일, 통계, 리포트, 회의 감지, 배경음, 단축키, 설정 창 |

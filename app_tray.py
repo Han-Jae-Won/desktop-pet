@@ -183,10 +183,10 @@ class TrayMixin:
                 pystray.MenuItem(lambda i: f"휴식 알림 ({self.settings['break_minutes']}분마다)",
                                  act(lambda: self.toggle("break_reminder")),
                                  checked=lambda i: self.settings["break_reminder"]),
-                pystray.MenuItem("계절 효과 (눈·산타 모자)", pystray.Menu(
+                pystray.MenuItem("계절 효과 (산타 모자)", pystray.Menu(
                     *[pystray.MenuItem(label, act(lambda m=m: self.set_season(m)), radio=True,
                                        checked=lambda i, m=m: self.settings["season"] == m)
-                      for m, label in (("auto", "자동 (12~2월 눈, 12월 모자)"),
+                      for m, label in (("auto", "자동 (12월)"),
                                        ("on", "항상 켜기"), ("off", "끄기"))])),
                 pystray.MenuItem("Windows 시작 시 실행", act(self.toggle_autostart),
                                  checked=lambda i: autostart_enabled()),
