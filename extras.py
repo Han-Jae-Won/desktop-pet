@@ -652,18 +652,82 @@ def looks_sensitive(text):
     return False
 
 
+def _history_forbidden():
+    """복사한 프로그램이 'CanIncludeInClipboardHistory = 0' 으로 기록하지 말라고 표시했나."""
+    f = _EXCLUDE_FORMATS[2]
+    if not f or not user32.IsClipboardFormatAvailable(f) or not user32.OpenClipboard(None):
+        return False
+    try:
+        h = user32.GetClipboardData(f)
+        if not h:
+            return False
+        p = kernel32.GlobalLock(h)
+        if not p:
+            return False
+        try:
+            return ctypes.c_uint32.from_address(p).value == 0
+        finally:
+            kernel32.GlobalUnlock(h)
+    finally:
+        user32.CloseClipboard()
+
+
+user32.GetClipboardData.restype = ctypes.c_void_p
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+SNIPPETS_FILE = os.path.join(prod.DATA_DIR, "snippets.json")
+MAX_SNIPPETS = 30
+
+
 class Clipboard:
-    """최근 복사한 글 20개 (메모리에만 보관)."""
+    """최근 복사한 글 20개 (메모리에만 보관) + 고정한 글(스니펫, snippets.json 에 저장).
+    멈춤: paused_until 까지는 아무것도 기록하지 않음."""
 
     def __init__(self, app):
         self.app, self.items, self.seq = app, [], user32.GetClipboardSequenceNumber()
+        self.paused_until = 0.0
+        data = load_json(SNIPPETS_FILE, [])
+        self.snippets = [s for s in data if isinstance(s, dict) and isinstance(s.get("text"), str)][:MAX_SNIPPETS] \
+            if isinstance(data, list) else []
+
+    def paused(self):
+        return time.time() < self.paused_until
+
+    def pause(self, minutes=10):
+        self.paused_until = time.time() + minutes * 60 if minutes else 0.0
+        self.seq = user32.GetClipboardSequenceNumber()       # 멈춘 동안 복사한 건 나중에도 안 남김
+
+    def pin(self, text):
+        """(성공, 이유)"""
+        text = text.strip("\n")
+        if not text.strip():
+            return False, "빈 글은 고정할 수 없어요"
+        if looks_sensitive(text):
+            return False, "비밀번호·카드번호처럼 보이는 글은 고정하지 않아요 (디스크에 저장되니까요)"
+        if any(s["text"] == text for s in self.snippets):
+            return False, "이미 고정된 글이에요"
+        if len(self.snippets) >= MAX_SNIPPETS:
+            return False, f"고정은 {MAX_SNIPPETS}개까지예요"
+        self.snippets.insert(0, {"text": text[:5000], "time": time.time()})
+        self.save()
+        return True, "고정했어요"
+
+    def unpin(self, text):
+        self.snippets = [s for s in self.snippets if s["text"] != text]
+        self.save()
+
+    def save(self):
+        save_json(SNIPPETS_FILE, self.snippets)
 
     def poll(self):
         seq = user32.GetClipboardSequenceNumber()
         if seq == self.seq:
             return
         self.seq = seq
-        if any(f and user32.IsClipboardFormatAvailable(f) for f in _EXCLUDE_FORMATS[:2]):
+        if self.paused():
+            return
+        if any(f and user32.IsClipboardFormatAvailable(f) for f in _EXCLUDE_FORMATS[:2]) or _history_forbidden():
             return                                                # 비밀번호 관리자 등이 '기록 말라'고 표시
         owner = user32.GetClipboardOwner()
         if owner:
@@ -697,33 +761,93 @@ class ClipWindow(Window):
         w.resizable(False, False)
         body = tk.Frame(w, padx=10, pady=10)
         body.pack()
+        self.status = tk.Label(body, font=SMALL, fg="#b05000", anchor="w")
+        self.status.pack(fill="x")
         self.box = tk.Listbox(body, font=FONT, width=56, height=12, activestyle="none")
         self.box.pack()
-        items = self.app.clip.items if self.app.clip else []
-        for it in items:
-            one = " ".join(it["text"].split())
-            self.box.insert("end", f" {time.strftime('%H:%M', time.localtime(it['time']))}  "
-                                   f"{one[:60] + ('…' if len(one) > 60 else '')}")
-        if items:
-            self.box.selection_set(0)
-        else:
-            self.box.insert("end", "  아직 기록이 없어요" if self.app.settings["clip_on"]
-                            else "  클립보드 기록이 꺼져 있어요 (트레이 → 설정에서 켜기)")
+        self.fill()
         row = tk.Frame(body)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text="Enter 붙여 넣기 · Shift+Enter 복사만 · Esc 닫기", font=SMALL,
                  fg="#777777").pack(side="left")
         tk.Button(row, text="기록 지우기", font=SMALL,
-                  command=lambda: (self.app.clip.clear(), self.close())).pack(side="right")
+                  command=lambda: (self.app.clip.clear(), self.fill())).pack(side="right")
+        self.pause_btn = tk.Button(row, font=SMALL, command=self.toggle_pause)
+        self.pause_btn.pack(side="right", padx=4)
+        self.pin_btn = tk.Button(row, text="고정", font=SMALL, command=self.toggle_pin)
+        self.pin_btn.pack(side="right")
+        self.box.bind("<<ListboxSelect>>", lambda e: self.update_buttons())
+        self.update_buttons()
         self.box.bind("<Return>", self.pick)
         self.box.bind("<Double-Button-1>", self.pick)
         self.box.focus_set()
 
-    def pick(self, e=None):
-        items = self.app.clip.items if self.app.clip else []
-        if not items:
+    def rows(self):
+        """목록 순서대로 (글, 고정인가)"""
+        c = self.app.clip
+        return [(s["text"], True) for s in c.snippets] + [(i["text"], False) for i in c.items] if c else []
+
+    def fill(self, keep=0):
+        self.box.delete(0, "end")
+        c = self.app.clip
+        for s in c.snippets:
+            one = " ".join(s["text"].split())
+            self.box.insert("end", f" 📌  {one[:62] + ('…' if len(one) > 62 else '')}")
+            self.box.itemconfig("end", fg="#8a4b00")
+        for it in c.items:
+            one = " ".join(it["text"].split())
+            self.box.insert("end", f" {time.strftime('%H:%M', time.localtime(it['time']))}  "
+                                   f"{one[:60] + ('…' if len(one) > 60 else '')}")
+        if self.rows():
+            self.box.selection_set(min(keep, len(self.rows()) - 1))
+        else:
+            self.box.insert("end", "  아직 기록이 없어요" if self.app.settings["clip_on"]
+                            else "  클립보드 기록이 꺼져 있어요 (트레이 → 설정에서 켜기)")
+        if c.paused():
+            self.status.config(text=f"기록을 멈췄어요 ({time.strftime('%H:%M', time.localtime(c.paused_until))}까지). "
+                                    "이 동안 복사한 글은 남지 않아요.")
+        else:
+            self.status.config(text="")
+
+    def selected(self):
+        rows = self.rows()
+        if not rows:
+            return None
+        i = (self.box.curselection() or (0,))[0]
+        return rows[i] if i < len(rows) else None
+
+    def update_buttons(self):
+        sel = self.selected()
+        self.pin_btn.config(text="고정 풀기" if sel and sel[1] else "고정", state="normal" if sel else "disabled")
+        self.pause_btn.config(text="기록 다시 시작" if self.app.clip.paused() else "10분 멈춤")
+
+    def toggle_pin(self):
+        sel = self.selected()
+        if not sel:
             return
-        it = items[(self.box.curselection() or (0,))[0]]
+        i = (self.box.curselection() or (0,))[0]
+        if sel[1]:
+            self.app.clip.unpin(sel[0])
+        else:
+            ok, why = self.app.clip.pin(sel[0])
+            if not ok:
+                messagebox.showinfo(self.title, why, parent=self.win)
+                return
+            i = 0
+        self.fill(i)
+        self.update_buttons()
+
+    def toggle_pause(self):
+        c = self.app.clip
+        c.pause(0 if c.paused() else 10)
+        self.fill()
+        self.update_buttons()
+
+    def pick(self, e=None):
+        sel = self.selected()
+        if not sel:
+            return
+        it = {"text": sel[0]}
         root = self.app.root
         root.clipboard_clear()
         root.clipboard_append(it["text"])
@@ -872,3 +996,69 @@ class DownloadsWindow(Window):
         ok = to_recycle_bin([p for p, _ in picked])
         self.close()
         self.app.downloads_cleaned(len(picked), size, ok)
+
+
+# ================================================================ 11. 백업 ==
+class BackupWindow(Window):
+    """기록 백업 목록: 지금 백업 / 골라서 되살리기 / 폴더 열기."""
+    title = "기록 백업 · 복원"
+
+    def build(self):
+        import backup
+        self.backup = backup
+        w = self.win
+        w.resizable(False, False)
+        body = tk.Frame(w, padx=12, pady=10)
+        body.pack()
+        tk.Label(body, text="할 일·메모·통계·펫·설정 같은 기록 파일을 백업해요. 하루 한 번 자동으로 만들어요 (최근 7개).",
+                 font=SMALL, fg="#555555", wraplength=460, justify="left").pack(anchor="w", pady=(0, 6))
+        self.box = tk.Listbox(body, font=FONT, width=54, height=10, activestyle="none")
+        self.box.pack()
+        self.box.bind("<Double-Button-1>", lambda e: self.restore())
+        row = tk.Frame(body)
+        row.pack(fill="x", pady=(8, 0))
+        tk.Button(row, text="지금 백업", font=FONT, command=self.make).pack(side="left")
+        tk.Button(row, text="폴더 열기", font=FONT, command=self.open_folder).pack(side="left", padx=6)
+        tk.Button(row, text="골라서 되살리기", font=FONT, command=self.restore).pack(side="right")
+        self.refresh()
+
+    def refresh(self):
+        self.items = self.backup.list_backups()
+        self.box.delete(0, "end")
+        for b in self.items:
+            self.box.insert("end", " " + self.backup.fmt_backup(b))
+        if self.items:
+            self.box.selection_set(0)
+        else:
+            self.box.insert("end", "  아직 백업이 없어요")
+
+    def make(self):
+        try:
+            p = self.backup.make_backup("manual")
+        except OSError as e:
+            messagebox.showerror(self.title, f"백업하지 못했어요: {e}", parent=self.win)
+            return
+        self.refresh()
+        if not p:
+            messagebox.showinfo(self.title, "백업할 기록이 아직 없어요.", parent=self.win)
+
+    def open_folder(self):
+        os.makedirs(self.backup.BACKUP_DIR, exist_ok=True)
+        launch(self.backup.BACKUP_DIR)
+
+    def restore(self):
+        if not self.items:
+            return
+        b = self.items[(self.box.curselection() or (0,))[0]]
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(b["time"]))
+        if not messagebox.askyesno(self.title, f"{when} 백업으로 되살릴까요?\n\n"
+                                   "지금 기록은 '복원 전' 백업으로 먼저 남겨 두고, 앱이 다시 시작돼요.",
+                                   parent=self.win):
+            return
+        try:
+            self.backup.restore(b["path"])
+        except (OSError, ValueError, KeyError) as e:
+            messagebox.showerror(self.title, f"되살리지 못했어요 (기록은 그대로예요): {e}", parent=self.win)
+            return
+        self.close()
+        self.app.restart()

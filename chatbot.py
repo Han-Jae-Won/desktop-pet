@@ -26,6 +26,70 @@ import shell
 from productivity import DAY_NAMES, FONT, SMALL, Window, fmt_when, parse_due, parse_when, today_str
 
 SUPER = "super"
+ALIASES_FILE = os.path.join(prod.DATA_DIR, "aliases.json")
+MAX_ALIASES = 100
+# '그거 지워', '방금 거 완료' : 바로 앞에 만든 것을 가리키는 말
+FOLLOW = re.compile(r"^(?:그거|그것|그건|그걸|이거|방금\s*(?:거|것|그거|추가한\s*거|적은\s*거|만든\s*거|건)|"
+                    r"아까\s*(?:거|그거|건))\s*(?:좀\s*|다시\s*)?(?P<verb>지워|삭제|취소|빼|없애|완료|끝|했어|다\s*했어)"
+                    r"\S*(?:\s*(?:해|줘|주세요|줄래|봐)\S*)*[.!~?]*$")
+# 오타 고치기에 쓰는 낱말 (편집 거리 1 이내면 이 말로 봄)
+VOCAB = ["할일", "메모", "알림", "뽀모도로", "집중", "타이머", "일정", "습관", "통계", "프로그램", "실행",
+         "구글", "크롤링", "뉴스", "스트레칭", "캡처", "명언", "영어", "날씨", "브리핑", "도움말", "클립보드",
+         "목록", "추가", "삭제", "완료", "시작", "보여줘", "알려줘", "스크린샷", "리마인더", "헤드라인"]
+
+
+def edit1(a, b):
+    """a, b 가 글자 하나만 다름(바꿈·빠짐·더함·옆 글자 바꿈)?"""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
+                                  and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+    if len(a) > len(b):
+        a, b = b, a
+    return any(b[:i] + b[i + 1:] == a for i in range(len(b)))
+
+
+def jamo(s):
+    """한글을 자모로 풀어 씀 ('메묘' -> ㅁㅔㅁㅛ): 받침·모음 하나 틀린 것도 한 글자 차이로 보려고."""
+    out = []
+    for ch in s:
+        c = ord(ch) - 0xAC00
+        if 0 <= c < 11172:
+            out += [chr(0x1100 + c // 588), chr(0x1161 + c % 588 // 28)] + ([chr(0x11A7 + c % 28)] if c % 28 else [])
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def close_word(a, b):
+    """a 가 b 의 오타인가 (자모 기준 한 글자 차이, 너무 짧은 말은 빼고)."""
+    ja, jb = jamo(a), jamo(b)
+    return len(jb) >= 4 and len(ja) >= 4 and edit1(ja, jb)
+
+
+def fix_typos(text):
+    """오타를 고친 말 (고칠 게 없으면 None). 조사가 붙은 낱말도 앞부분으로 비교."""
+    out, changed = [], False
+    for w in text.split():
+        best = w
+        if len(w) >= 2 and not re.search(r"\d", w):
+            for v in VOCAB:
+                if w == v:
+                    break
+                stem = w[:len(v) + 1]
+                for cand, tail in ((w, ""), (stem, w[len(stem):]), (w[:len(v)], w[len(v):])):
+                    if cand and close_word(cand, v):
+                        best = v + tail
+                        break
+                if best != w:
+                    break
+        changed |= best != w
+        out.append(best)
+    if not changed:
+        return None
+    return re.sub(r"할일", "할 일", " ".join(out))
 # 담당: (이름, 첫인사, 바로 눌러 볼 말)
 ROLES = {
     "todo": ("할 일", "할 일을 적고, 끝내고, 마감을 챙겨요.",
@@ -151,6 +215,11 @@ def find_time(text, now=None):
 
 def has_time(text):
     return any(cut(p, text)[0] for p in (CLOCK, AFTER, EVERY))
+
+
+def norm(text):
+    """별명 비교용: 띄어쓰기·끝 문장부호·대소문자 무시."""
+    return re.sub(r"[\s.!~?]+", "", text).casefold()
 
 
 def is_add(text):
@@ -300,6 +369,9 @@ class Brain:
         self.pending = None                      # '네'를 기다리는 일
         self.recent = None                       # 마지막으로 처리한 담당
         self.pet = self.worker = None
+        self.last_made = None                    # ('todo'|'memo'|'reminder', 그것) — '그거 지워'
+        self.suggestions = []                    # [(단추 글, 보낼 말)] 못 알아들었을 때 대화 창에 보여 줌
+        self.offered = {}                        # 보낼 말 -> 원래 말 (단추를 누르면 '기억할까요?')
 
     # ----- 들어온 말
     def handle(self, text, role, pet=None):
@@ -340,18 +412,138 @@ class Brain:
         text = " ".join(text.split()) if "\n" not in text else text.strip()
         if not text:
             return []
+        self.suggestions = []
         if self.pending:
             todo, self.pending = self.pending, None
             if YES.fullmatch(text):
                 return [(None, todo())]
             if NO.fullmatch(text):
                 return [(None, "알겠어요, 하지 않을게요.")]
-        tools = self.tools(text, role, pet)          # 타이머·물·클립보드·날씨
-        if tools is not None:
-            return tools
-        if role == SUPER:
-            return self.super(text, pet)
-        return [(None, self.specialist(text, role))]
+        alias = self.alias_cmd(text)
+        if alias is not None:
+            return [(None, alias)]
+        orig = self.offered.pop(text, None)
+        self.offered = {}
+        said = text
+        text = self.aliases().get(norm(text), text)  # 내가 정한 말
+        follow = self.follow_up(text, role)
+        if follow is not None:
+            return [(None, follow)]
+        snooze = self.snooze(text, role, pet)
+        if snooze is not None:
+            return snooze
+        out = self.tools(text, role, pet)            # 타이머·물·클립보드·날씨
+        if out is None:
+            out = self.super(text, pet) if role == SUPER else [(None, self.specialist(text, role))]
+        if orig and out and not self.pending and len(norm(orig)) <= 40:
+            out = out[:-1] + [(out[-1][0], out[-1][1] + f"\n\n앞으로 '{orig}'라고 해도 이렇게 알아들을까요?")]
+            self.pending = lambda: self.alias_add(orig, said)
+            out[-1] = (out[-1][0], out[-1][1] + " (네 / 아니요)")
+        return out
+
+    # ----- 내가 정한 말 (별명): '말 등록: 퇴근 = 오늘 요약'
+    def aliases(self):
+        data = prod.load_json(ALIASES_FILE, {})
+        return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
+
+    def alias_add(self, said, means):
+        k, means = norm(said), " ".join(means.split())
+        if not k or not means or k == norm(means):
+            return "같은 말은 등록할 필요가 없어요."
+        data = self.aliases()
+        if k not in data and len(data) >= MAX_ALIASES:
+            return f"정한 말은 {MAX_ALIASES}개까지예요. '말 목록'에서 안 쓰는 걸 지워 주세요."
+        data[k] = means
+        prod.save_json(ALIASES_FILE, data)
+        return f"기억했어요! 앞으로 '{said}'라고 하면 '{means}'로 알아들을게요. ('말 목록'에서 볼 수 있어요)"
+
+    def alias_cmd(self, text):
+        m = re.fullmatch(r"(?:말|별명|단축어)\s*(?:등록|추가)\s*[:：]?\s*(.+?)\s*(?:=|->|→)\s*(.+)", text)
+        if m:
+            return self.alias_add(m.group(1).strip("'\" "), m.group(2).strip("'\" "))
+        if re.fullmatch(r"(?:말|별명|단축어)\s*(?:등록|추가)\s*[:：]?.*", text):
+            return "이렇게 말해 주세요: 말 등록: 퇴근 = 오늘 요약"
+        if re.fullmatch(r"(?:내가\s*정한\s*)?(?:말|별명|단축어)\s*(?:목록|보여\S*|뭐\S*)", text):
+            data = self.aliases()
+            if not data:
+                return "정한 말이 없어요. 예: 말 등록: 퇴근 = 오늘 요약"
+            return "정한 말이에요.\n" + "\n".join(f"· {k} → {v}" for k, v in list(data.items())[:30])
+        m = re.fullmatch(r"(?:말|별명|단축어)\s*(?:삭제|지워\S*|빼\S*)\s*[:：]?\s*(.+)", text)
+        if m:
+            data = self.aliases()
+            k = norm(m.group(1).strip("'\" "))
+            if k not in data:
+                return f"'{m.group(1)}'은(는) 정한 말에 없어요."
+            del data[k]
+            prod.save_json(ALIASES_FILE, data)
+            return f"'{m.group(1)}'을(를) 지웠어요."
+        return None
+
+    # ----- 방금 울린 알림 미루기: '5분 뒤에 다시 알려줘', '10분만 미뤄줘'
+    def snooze(self, text, role, pet):
+        last = self.app.last_alert
+        if not last or time.time() - last["time"] > 30 * 60:
+            return None
+        if not re.search(r"다시\s*알려|미뤄|미루|스누즈|이따가?\s*(?:다시\s*)?알려|좀\s*있다가\s*알려", text):
+            return None
+        m = re.search(r"(\d+)\s*분", text)
+        n = int(m.group(1)) if m else 5
+        if last["kind"] == "timer":
+            if role not in (SUPER, "pomo"):
+                return self.refuse("pomo")
+            self.app.last_alert = None
+            return self.via("pomo", self.app.start_timer(n * 60, last["text"]) or f"{last['text']} {n}분 더 잴게요.", pet)
+        if role not in (SUPER, "reminder"):
+            return self.refuse("reminder")
+        return self.via("reminder", self.app.snooze(last["text"], n), pet)
+
+    # ----- 이어 말하기: '그거 지워', '방금 거 완료'
+    def follow_up(self, text, role):
+        m = FOLLOW.match(text)
+        if not m:
+            return None
+        if not self.last_made:
+            return "무엇을 말하는지 모르겠어요. 번호나 이름으로 말해 주세요."
+        kind, it = self.last_made
+        if role not in (SUPER, kind):
+            return None                              # 다른 담당이 만든 것: 원래 처리로
+        done = re.match(r"완료|끝|했어|다", m.group("verb"))
+        app = self.app
+        if kind == "todo":
+            if not any(t is it for t in app.todos.items):
+                return "그 할 일은 이미 없어요."
+            if done:
+                self.last_made = None
+                app.todo_set_done(it["id"], True)
+                return f"'{it['text']}' 완료! 남은 할 일은 {len(app.todos.pending())}개예요."
+
+            def remove():
+                self.last_made = None
+                app.todo_delete(it["id"])
+                return f"'{it['text']}'을(를) 지웠어요."
+            return self.ask(f"방금 추가한 할 일 '{it['text']}'을(를) 지울까요?", remove)
+        if done:
+            return "완료는 할 일에만 있어요."
+        if kind == "memo":
+            if app.memos.index(it) < 0:
+                return "그 메모는 이미 없어요."
+
+            def remove():
+                i = app.memos.index(it)
+                if i < 0:
+                    return "이미 지워진 메모예요."
+                self.last_made = None
+                app.memo_delete(i)
+                return "방금 메모를 지웠어요."
+            return self.ask(f"방금 메모 '{self.short(it['text'])}'을(를) 지울까요?", remove)
+        if not any(r is it for r in app.reminders):
+            return "그 알림은 이미 없어요."
+
+        def remove():
+            self.last_made = None
+            app.delete_reminder(it["id"])
+            return "방금 알림을 지웠어요."
+        return self.ask(f"방금 알림 '{self.reminder_label(it)}'을(를) 지울까요?", remove)
 
     # ----- 편의 기능 (fun.py): 담당이 있으면 그 친구가, 슈퍼 비서는 담당을 불러서
     def via(self, role, answer, pet):
@@ -428,6 +620,20 @@ class Brain:
         if role not in (SUPER, "memo", "todo") or (role == "memo" and not to_memo) or (role == "todo" and not to_todo):
             boss = app.super_pet()
             return [(None, "복사한 글은 슈퍼 비서가 정리해요." + (f" {boss.species}에게 말해 주세요!" if boss else ""))]
+        c = app.clip
+        if re.search(r"멈춰|멈춤|중지|일시\s*정지|그만", text) and not re.search(r"다시|재개|풀어", text):
+            m = re.search(r"(\d+)\s*분", text)
+            n = min(240, max(1, int(m.group(1)))) if m else 10
+            c.pause(n)
+            return [(None, f"클립보드 기록을 {n}분 동안 멈출게요. 이 동안 복사한 글은 남기지 않아요.")]
+        if re.search(r"다시\s*(?:시작|기록)|재개|멈춤\s*풀", text):
+            c.pause(0)
+            return [(None, "클립보드 기록을 다시 시작했어요.")]
+        if re.search(r"고정\s*(?:목록|보여|뭐)", text):
+            if not c.snippets:
+                return [(None, "고정한 글이 없어요. '방금 복사한 거 고정해줘'라고 해 보세요.")]
+            return [(None, "고정한 글이에요 (Ctrl+Alt+V 창에서 골라 붙여 넣어요)\n"
+                     + "\n".join(f"{i}. {self.short(s['text'], 40)}" for i, s in enumerate(c.snippets[:10], 1)))]
         try:
             got = app.root.clipboard_get()
         except tk.TclError:
@@ -435,6 +641,9 @@ class Brain:
         if not got.strip():
             return [(None, "클립보드가 비어 있어요.")]
         secret = ex.looks_sensitive(got)
+        if re.search(r"고정", text):
+            ok, why = c.pin(got)
+            return [(None, why + (". Ctrl+Alt+V 창 맨 위에 늘 있어요." if ok else "."))]
         if to_memo or to_todo:
             if to_todo:
                 body = " ".join(got.split())
@@ -510,9 +719,26 @@ class Brain:
         answer = self.small_talk(text) or self.clock(text) or calc(text)
         if answer:
             return [(None, answer)]
-        return [(None, "아직 알아듣지 못하는 말이에요. 이렇게 말해 보세요:\n"
-                       "· 30분 뒤에 빨래 꺼내라고 알려줘\n· 할 일 추가: 보고서 쓰기\n· 메모 담당 불러줘\n"
-                       "'도움말'이라고 하면 할 수 있는 일을 모두 알려 드려요.")]
+        return [(None, self.did_you_mean(text))]
+
+    def did_you_mean(self, text):
+        """못 알아들은 말: 오타를 고친 말, 할 일·메모로 넣기, 도움말을 단추로 보여 줌."""
+        sugg = []
+        fixed = fix_typos(text)
+        if fixed and (self.detect(fixed) or re.search(r"브리핑|도움말", fixed)):
+            sugg.append((f"'{self.short(fixed, 18)}'", fixed))
+        body = " ".join(text.split())
+        if len(body) <= 120 and not re.fullmatch(r"[\W\d_]+", body):
+            sugg.append(("할 일로 추가", f"할 일 추가: {body}"))
+        if len(body) <= self.app.memos.MAX_LEN:
+            sugg.append(("메모로 저장", f"메모: {body}"))
+        sugg.append(("도움말", "도움말"))
+        self.suggestions = sugg[:4]
+        self.offered = {send: text for label, send in sugg if label.startswith("'")}
+        head = (f"혹시 '{fixed}'인가요? " if sugg and sugg[0][0].startswith("'") else "") + "아직 알아듣지 못하는 말이에요."
+        return (head + " 아래 단추에서 골라 주세요.\n"
+                "이렇게도 말할 수 있어요:\n· 30분 뒤에 빨래 꺼내라고 알려줘\n· 할 일 추가: 보고서 쓰기\n"
+                "· 말 등록: 퇴근 = 오늘 요약  (내가 정한 말)")
 
     def delegate(self, role, text, pet):
         """담당 펫을 불러 시킴. 화면에 없으면 슈퍼 비서가 직접."""
@@ -723,6 +949,7 @@ class Brain:
             return f"할 일은 120자까지예요. (지금 {len(body)}자) 긴 내용은 메모에 적어 주세요."
         self.app.todo_add(body)
         it = self.app.todos.items[-1]
+        self.last_made = ("todo", it)
         if due:
             self.app.todo_set_due(it["id"], due)
         return f"할 일에 '{it['text']}'을(를) 추가했어요." + (f" 마감: {it['due']}" if due else "")
@@ -757,6 +984,15 @@ class Brain:
                 app.memo_delete(i)
                 return "메모를 지웠어요."
             return self.ask(f"메모 '{self.short(it['text'])}'을(를) 지울까요?", remove)
+        if re.search(r"고정", text) and not is_add(text):
+            it, why = self.choose("memo", text, items, lambda m: m["text"], noun + r"|고정\S*|풀어\S*|해제\S*")
+            if not it:
+                return why
+            want = not re.search(r"풀어|해제|빼", text)
+            if bool(it.get("pinned")) != want:
+                app.memos.toggle_pin(it)
+                app.after_memo_change()
+            return f"메모 '{self.short(it['text'])}'을(를) " + ("맨 위에 고정했어요." if want else "고정에서 풀었어요.")
         n = number(text)
         if n is not None and LIST.search(text):
             it, why = self.choose("memo", text, items, lambda m: m["text"], noun)
@@ -777,6 +1013,8 @@ class Brain:
         if len(body) > self.app.memos.MAX_LEN:
             return f"메모는 {self.app.memos.MAX_LEN}자까지 적을 수 있어요. (지금 {len(body)}자)"
         self.app.memo_add(body)
+        if self.app.memos.items:
+            self.last_made = ("memo", self.app.memos.items[0])
         return f"메모했어요: {self.short(body, 60)}"
 
     # ----- 알림
@@ -813,6 +1051,7 @@ class Brain:
         if at:
             body = self.reminder_text(rest)
             app.add_reminder(at, body, rep)
+            self.last_made = ("reminder", app.reminders[-1])
             label = prod.repeat_label(rep)
             return f"{fmt_when(at)}에 '{body}' 알려 드릴게요." + (f" ({label})" if label else "")
         if command(OPEN, text):
@@ -1374,6 +1613,9 @@ class ChatWindow(Window):
         tk.Button(bar, text="보내기", font=FONT, command=self.send).pack(side="left", padx=(6, 0))
         self.hints = tk.Frame(w, padx=12, pady=6)
         self.hints.pack(side="bottom", fill="x")
+        self.sugg = tk.Frame(w, padx=12)                # 못 알아들었을 때 '이걸 말한 건가요?' 단추
+        self.sugg.pack(side="bottom", fill="x")
+        self.sugg_shown = None
         box = tk.Frame(w, padx=12)
         box.pack(fill="both", expand=True)
         sb = tk.Scrollbar(box, orient="vertical")
@@ -1428,6 +1670,16 @@ class ChatWindow(Window):
                 tk.Button(self.hints, text=h.strip(), font=SMALL, relief="groove",
                           command=lambda h=h: self.use_hint(h)).grid(row=i // 3, column=i % 3, sticky="ew",
                                                                      padx=(0, 4), pady=1)
+        sugg = list(getattr(p.brain, "suggestions", []))
+        if sugg != self.sugg_shown:
+            self.sugg_shown = sugg
+            for c in self.sugg.winfo_children():
+                c.destroy()
+            if sugg:
+                tk.Label(self.sugg, text="이걸 말한 건가요?", font=SMALL, fg="#8a4b00").pack(side="left", padx=(0, 4))
+            for label, send in sugg:
+                tk.Button(self.sugg, text=label, font=SMALL, relief="groove", bg="#fff4e0",
+                          command=lambda s=send: self.use_hint(s)).pack(side="left", padx=(0, 4), pady=(4, 0))
         self.log.config(state="normal")
         self.log.delete("1.0", "end")
         for name, text in p.chat_log:

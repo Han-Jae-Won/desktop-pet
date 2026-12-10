@@ -41,22 +41,32 @@ FONT, SMALL, BOLD = ("Malgun Gothic", 10), ("Malgun Gothic", 9), ("Malgun Gothic
 
 
 def load_json(path, default):
+    """깨진 파일이면 가장 최근 백업에서 되살려 읽음 (backup.recover)."""
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except OSError:
         return default
+    except ValueError:
+        import backup
+        data = backup.recover(path)
+        return default if data is None else data
 
 
 def save_json(path, data):
+    """임시 파일에 다 쓰고 디스크에 내린 뒤 바꿔치기 (쓰다가 꺼져도 원래 파일은 그대로)."""
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
+        return True
     except OSError:
         traceback.print_exc()
+        return False
 
 
 def today_str(t=None):
@@ -516,8 +526,11 @@ def sound_file(kind, rate=22050, seconds=12):
 
 
 # ---------------------------------------------------------------- 메모·일지 --
+TAG = re.compile(r"(?<![\w#])#([0-9A-Za-z가-힣_]{1,20})")
+
+
 class MemoStore:
-    """[{text, created}] 빠른 메모."""
+    """[{text, created, pinned?}] 빠른 메모. 글 안의 #낱말 은 태그."""
     MAX_LEN = 2000
 
     def __init__(self):
@@ -545,10 +558,37 @@ class MemoStore:
         return True
 
     def search(self, query):
-        """[(위치, 메모)] 띄어쓰기로 나눈 낱말이 모두 들어 있는 메모 (대소문자 무시, 빈 검색어면 전부)."""
+        """[(위치, 메모)] 띄어쓰기로 나눈 낱말이 모두 들어 있는 메모 (대소문자 무시, 빈 검색어면 전부).
+        고정한 메모가 먼저 (위치는 원래 목록의 위치)."""
         words = query.casefold().split()
-        return [(i, m) for i, m in enumerate(self.items)
+        hits = [(i, m) for i, m in enumerate(self.items)
                 if all(w in m["text"].casefold() for w in words)]
+        return [h for h in hits if h[1].get("pinned")] + [h for h in hits if not h[1].get("pinned")]
+
+    def toggle_pin(self, memo):
+        """고정 <-> 풀기. 바뀐 뒤 고정 상태 (지워진 메모면 None)."""
+        if self.index(memo) < 0:
+            return None
+        memo["pinned"] = not memo.get("pinned")
+        if not memo["pinned"]:
+            memo.pop("pinned")
+        self.save()
+        return bool(memo.get("pinned"))
+
+    def tags(self, limit=12):
+        """[(태그, 개수)] 많이 쓴 것부터."""
+        count = {}
+        for m in self.items:
+            for t in set(TAG.findall(m["text"])):
+                count[t] = count.get(t, 0) + 1
+        return sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+
+    def to_markdown(self, memos):
+        out = [f"# 메모 ({time.strftime('%Y-%m-%d %H:%M')} 내보냄, {len(memos)}개)", ""]
+        for m in memos:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(m.get("created", 0)))
+            out += [f"## {when}" + ("  📌" if m.get("pinned") else ""), "", m["text"].rstrip(), ""]
+        return "\n".join(out)
 
     def delete(self, i):
         if 0 <= i < len(self.items):
@@ -579,7 +619,73 @@ def _esc(s):
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def weekly_report(stats, journal, goal, weekdays_only, t=None):
+def week_chart(days):
+    """하루별 집중·자리 시간 막대 그래프 (SVG, 파일 하나로 열리게 그림을 직접 그림)."""
+    W, H, top, bottom, left = 760, 220, 24, 34, 44
+    vals = [(d["focus_min"], d["active_min"]) for _, _, d in days]
+    peak = max([a for f, a in vals] + [f for f, a in vals] + [60])
+    step = 60 if peak <= 360 else 120
+    peak = (int(peak) // step + 1) * step
+    ch = H - top - bottom
+    slot = (W - left - 10) / len(days)
+    out = [f"<svg viewBox='0 0 {W} {H}' width='100%' role='img' aria-label='하루별 집중 시간'>"]
+    for v in range(0, int(peak) + 1, step):
+        y = top + ch - ch * v / peak
+        out.append(f"<line x1={left} x2={W - 10} y1={y:.0f} y2={y:.0f} stroke='#eee'/>"
+                   f"<text x={left - 6} y={y + 4:.0f} text-anchor=end font-size=11 fill='#999'>{v // 60}h</text>")
+    for i, ((day_t, _, d), (focus, active)) in enumerate(zip(days, vals)):
+        x = left + slot * i + slot * 0.18
+        bw = slot * 0.64
+        for v, color, w_ in ((active, "#d9e6f3", bw), (focus, "#e0533f", bw * 0.55)):
+            hgt = ch * v / peak
+            xx = x + (bw - w_) / 2
+            out.append(f"<rect x={xx:.0f} y={top + ch - hgt:.0f} width={w_:.0f} height={hgt:.0f} rx=3 fill='{color}'>"
+                       f"<title>{'집중' if color == '#e0533f' else '자리'} {fmt_minutes(v)}</title></rect>")
+        if focus:
+            out.append(f"<text x={x + bw / 2:.0f} y={top + ch - ch * focus / peak - 5:.0f} text-anchor=middle "
+                       f"font-size=11 fill='#b03a2e'>{fmt_minutes(focus)}</text>")
+        lt = time.localtime(day_t)
+        out.append(f"<text x={x + bw / 2:.0f} y={H - 12} text-anchor=middle font-size=12 fill='#555'>"
+                   f"{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})</text>")
+    out.append(f"<rect x={W - 210} y=4 width=10 height=10 fill='#e0533f' rx=2/>"
+               f"<text x={W - 196} y=13 font-size=11 fill='#555'>집중</text>"
+               f"<rect x={W - 150} y=4 width=10 height=10 fill='#d9e6f3' rx=2/>"
+               f"<text x={W - 136} y=13 font-size=11 fill='#555'>자리에 있던 시간</text></svg>")
+    return "".join(out)
+
+
+def week_health(days, goals):
+    """물·스트레칭: 하루별 몇 번 / 목표."""
+    wg, sg = goals
+    cells = []
+    for day_t, _, d in days:
+        lt = time.localtime(day_t)
+        w_ok = "ok" if wg and d["water"] >= wg else ""
+        s_ok = "ok" if sg and d["stretch"] >= sg else ""
+        cells.append(f"<td>{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})</td>"
+                     f"<td class='{w_ok}'>{d['water']}/{wg}</td><td class='{s_ok}'>{d['stretch']}/{sg}</td>")
+    return ("<table><tr><th>날짜</th><th>물 (잔/목표)</th><th>스트레칭 (번/목표)</th></tr>"
+            + "".join(f"<tr>{c}</tr>" for c in cells) + "</table>")
+
+
+def week_habits(days, habits):
+    """습관 × 요일 체크표."""
+    items = getattr(habits, "items", None) or []
+    if not items:
+        return "<p class=muted>등록한 습관이 없어요</p>"
+    head = "".join(f"<th>{time.localtime(t).tm_mon}/{time.localtime(t).tm_mday}</th>" for t, _, _ in days)
+    rows = []
+    for h in items:
+        done = set(h.get("days", []))
+        n = sum(1 for _, date, _ in days if date in done)
+        rows.append(f"<tr><td class=left>{_esc(h['name'])}</td>"
+                    + "".join(f"<td class='{'ok' if date in done else ''}'>{'✔' if date in done else '·'}</td>"
+                              for _, date, _ in days)
+                    + f"<td>{n}/{len(days)}</td></tr>")
+    return f"<table><tr><th class=left>습관</th>{head}<th>합계</th></tr>{''.join(rows)}</table>"
+
+
+def weekly_report(stats, journal, goal, weekdays_only, t=None, habits=None, health_goals=(8, 5)):
     """이번 주(월~일) 리포트를 HTML로 저장하고 경로를 돌려줌."""
     days = stats.week_days(t)
     tot = {k: sum(d[k] for _, _, d in days) for k in Stats.KEYS}
@@ -640,7 +746,9 @@ th{{background:#f3ede4}} .left{{text-align:left}}
 .row{{display:flex;align-items:center;gap:10px;margin:4px 0;font-size:13px}}
 .name{{width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}
 .bar{{height:12px;background:#7aa7d8;border-radius:6px;display:inline-block}}
-.val{{color:#666}} .muted{{color:#999}}</style></head><body>
+.val{{color:#666}} .muted{{color:#999}}
+td.ok{{background:#e6f4ea;color:#1e7a3c;font-weight:bold}}
+.chart{{background:#fff;border-radius:12px;padding:10px 14px;box-shadow:0 1px 3px #0001}}</style></head><body>
 <h1>주간 리포트 · {start} ~ {end}</h1>
 <div class=cards>
 <div class=card>근무<b>{fmt_minutes(stats.week_work_minutes(t))}</b></div>
@@ -651,9 +759,14 @@ th{{background:#f3ede4}} .left{{text-align:left}}
 <div class=card>완료한 할 일<b>{tot['todos_done']}개</b></div>
 <div class=card>목표 달성<b>{met}일</b>{'(목표 ' + str(goal) + '개)' if goal else ''}</div>
 <div class=card>연속 달성<b>{stats.streak(goal, weekdays_only)}일</b></div>
+<div class=card>물<b>{tot['water']}잔</b></div>
+<div class=card>스트레칭<b>{tot['stretch']}번</b></div>
 </div>
+<h2>하루별 집중 시간</h2><div class=chart>{week_chart(days)}</div>
 <h2>하루별</h2><table><tr><th>날짜</th><th>출근</th><th>퇴근</th><th>근무</th><th>뽀모도로</th>
 <th>집중</th><th>자리</th><th>회의</th><th>할 일</th><th>딴짓</th><th class=left>회고</th></tr>{''.join(trs)}</table>
+<h2>물 · 스트레칭</h2>{week_health(days, health_goals)}
+<h2>습관</h2>{week_habits(days, habits)}
 <h2>회의</h2>{'<ul>' + ''.join(meetings) + '</ul>' if meetings else '<p class=muted>기록이 없어요</p>'}
 <h2>할 일별 집중 시간</h2>{bars(tasks)}
 <h2>많이 쓴 프로그램</h2>{bars(apps)}
@@ -1389,6 +1502,7 @@ class MemoListWindow(Window):
         tk.Button(top, text="새 메모 (Ctrl+Alt+M)", font=FONT,
                   command=lambda: self.app.open_window("memo")).pack(side="left")
         tk.Button(top, text="모두 지우기", font=FONT, command=self.clear_all).pack(side="right")
+        tk.Button(top, text="마크다운으로 내보내기...", font=FONT, command=self.export).pack(side="right", padx=6)
         find = tk.Frame(w, padx=12)
         find.pack(fill="x")
         tk.Label(find, text="검색", font=FONT).pack(side="left")
@@ -1397,6 +1511,8 @@ class MemoListWindow(Window):
         self.entry.pack(side="left", fill="x", expand=True, padx=6, ipady=2)
         tk.Button(find, text="✕", font=SMALL, width=2, relief="flat", fg="#999999",
                   command=self.clear_search).pack(side="left")
+        self.tagbar = tk.Frame(w, padx=12)              # 많이 쓴 #태그 (누르면 그 태그로 검색)
+        self.tagbar.pack(fill="x", pady=(4, 0))
         self.info = tk.Label(w, font=SMALL, fg="#777777", anchor="w", padx=12)
         self.info.pack(fill="x", pady=(2, 0))
         box = tk.Frame(w, padx=12, pady=6)
@@ -1487,7 +1603,14 @@ class MemoListWindow(Window):
         info = f"{total}개 중 {len(found)}개 찾음" if query else f"메모 {total}개"
         if len(found) > self.MAX_ROWS:
             info += f" (최근 {self.MAX_ROWS}개만 표시)"
-        self.info.config(text=info + " · 메모를 클릭하면 수정할 수 있어요")
+        self.info.config(text=info + " · 클릭하면 수정 · 글에 #태그 를 넣으면 위에 단추가 생겨요")
+        for c in self.tagbar.winfo_children():
+            c.destroy()
+        for tag, n in self.app.memos.tags():
+            on = query.casefold() == "#" + tag.casefold()
+            tk.Button(self.tagbar, text=f"#{tag} {n}", font=SMALL, relief="sunken" if on else "groove",
+                      bg="#e8e0ff" if on else None,
+                      command=lambda t=tag, on=on: self.query.set("" if on else "#" + t)).pack(side="left", padx=(0, 4))
         if not found:
             tk.Label(self.rows, text=f"'{query}' 검색 결과가 없어요" if query else "메모가 없어요",
                      font=FONT, fg="#888888").pack(anchor="w", pady=10)
@@ -1503,8 +1626,12 @@ class MemoListWindow(Window):
                       command=lambda t=m["text"]: self.copy(t)).pack(side="right")
             tk.Button(row, text="할 일로", font=SMALL, relief="flat", fg="#6d5ba8",
                       command=lambda i=i: self.app.memo_to_todo(i)).pack(side="right")
+            pinned = bool(m.get("pinned"))
+            tk.Button(row, text="📌" if pinned else "고정", font=SMALL, relief="flat",
+                      fg="#c05000" if pinned else "#999999",
+                      command=lambda m=m: self.pin(m)).pack(side="right")
             label = tk.Label(row, text=m["text"], font=FONT, anchor="w", justify="left",
-                             wraplength=self.wrap_width())
+                             wraplength=self.wrap_width(), bg="#fff6e0" if pinned else None)
             label.pack(side="left", fill="x", expand=True)
             self.labels.append(label)
             for part in (row, date, label):      # 글·날짜·빈 곳 어디를 눌러도 수정
@@ -1516,6 +1643,31 @@ class MemoListWindow(Window):
     def copy(self, text):
         self.win.clipboard_clear()
         self.win.clipboard_append(text)
+
+    def pin(self, memo):
+        if self.app.memos.toggle_pin(memo) is not None:
+            self.app.after_memo_change()
+
+    def export(self):
+        """지금 보이는 메모(검색 중이면 찾은 것만)를 .md 파일로."""
+        from tkinter import filedialog, messagebox
+        query = self.query.get().strip()
+        memos = [m for _, m in self.app.memos.search(query)]
+        if not memos:
+            messagebox.showinfo(self.title, "내보낼 메모가 없어요.", parent=self.win)
+            return
+        path = filedialog.asksaveasfilename(parent=self.win, title="메모 내보내기", defaultextension=".md",
+                                            initialfile=f"메모-{time.strftime('%Y%m%d')}.md",
+                                            filetypes=[("마크다운", "*.md"), ("텍스트", "*.txt")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.app.memos.to_markdown(memos))
+        except OSError as e:
+            messagebox.showerror(self.title, f"저장하지 못했어요: {e}", parent=self.win)
+            return
+        messagebox.showinfo(self.title, f"메모 {len(memos)}개를 저장했어요.\n{path}", parent=self.win)
 
 
 # ---------------------------------------------------------------- 계획·회고 --

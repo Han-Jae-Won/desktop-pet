@@ -253,3 +253,75 @@ class ProgramWindow(Window):
             where = it["path"] + (f"  {it['args']}" if it["args"] else "")
             tk.Label(row, text=(where if len(where) <= 52 else "…" + where[-51:]) if ok else "파일을 찾을 수 없어요",
                      font=SMALL, fg="#999999" if ok else "#c62828", anchor="w").pack(side="left", padx=8)
+
+
+# ---------------------------------------------------------------- bash 출력 창 --
+class BashWindow(Window):
+    """대화에서 시킨 bash 명령의 출력을 실시간으로 보여 줌 (오래 걸리거나 출력이 길 때 열림)."""
+    title = "bash 출력"
+    MAX_CHARS = 200000
+
+    def build(self):
+        w = self.win
+        w.minsize(560, 320)
+        top = tk.Frame(w, padx=12, pady=8)
+        top.pack(fill="x")
+        self.head = tk.Label(top, font=BOLD, anchor="w", justify="left")
+        self.head.pack(side="left", fill="x", expand=True)
+        self.stop_btn = tk.Button(top, text="멈추기", font=FONT, command=self.app.stop_bash)
+        self.stop_btn.pack(side="right")
+        tk.Button(top, text="복사", font=FONT, command=self.copy).pack(side="right", padx=6)
+        box = tk.Frame(w, padx=12)
+        box.pack(fill="both", expand=True, pady=(0, 12))
+        sb = tk.Scrollbar(box, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.text = tk.Text(box, font=("Consolas", 10), bg="#1e1e1e", fg="#e6e6e6", insertbackground="#e6e6e6",
+                            wrap="char", width=90, height=22, yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.text.yview)
+        self.text.tag_configure("cmd", foreground="#8ec5ff")
+        self.text.tag_configure("end", foreground="#9be09b")
+        self.text.tag_configure("fail", foreground="#ff8a80")
+        self.job = None
+
+    def start(self, job, so_far=""):
+        """새 명령: 창을 비우고 지금까지 나온 출력부터."""
+        self.job = job
+        self.text.config(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("end", f"$ {job.command}\n", "cmd")
+        self.text.config(state="disabled")
+        self.head.config(text="실행 중…")
+        self.stop_btn.config(state="normal")
+        if so_far:
+            self.append(job, so_far)
+
+    def append(self, job, chunk):
+        if job is not self.job or not self.alive():
+            return
+        chunk = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07", "", chunk).replace("\r\n", "\n")
+        at_end = self.text.yview()[1] > 0.98
+        self.text.config(state="normal")
+        self.text.insert("end", chunk)
+        if int(self.text.index("end-1c").split(".")[0]) > 5000:
+            self.text.delete("1.0", "1000.0")
+        self.text.config(state="disabled")
+        if at_end:
+            self.text.see("end")
+
+    def finish(self, job):
+        if job is not self.job or not self.alive():
+            return
+        ok = job.code == 0 and not job.why
+        head = {"timeout": f"{shell.TIMEOUT}초가 넘어서 멈췄어요", "stop": "멈췄어요"}.get(
+            job.why, "끝났어요" if ok else f"실패했어요 (종료 코드 {job.code})")
+        self.text.config(state="normal")
+        self.text.insert("end", f"\n[{head}]\n", "end" if ok else "fail")
+        self.text.config(state="disabled")
+        self.text.see("end")
+        self.head.config(text=head)
+        self.stop_btn.config(state="disabled")
+
+    def copy(self):
+        self.win.clipboard_clear()
+        self.win.clipboard_append(self.text.get("1.0", "end-1c"))

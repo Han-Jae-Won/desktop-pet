@@ -4,6 +4,7 @@ bash 명령과 .sh 스크립트 실행 (Git for Windows 의 bash)
 - Job: 대화 창에서 시킨 명령 하나. 창 없이 뒤에서 돌리고 출력을 모아 돌려줌 (시간·크기 제한, 중지 가능)
 - run_script: 등록한 .sh 를 새 콘솔 창에서 실행 (끝나도 결과를 볼 수 있게 창이 남음)
 """
+import codecs
 import ctypes
 import os
 import re
@@ -11,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+import traceback
 import winreg
 
 TIMEOUT = 60                 # 초. 넘으면 멈춤
@@ -106,8 +109,10 @@ def clean(text):
 class Job:
     """bash 명령 하나. 끝나면 done(job) 을 작업 스레드에서 부름."""
 
-    def __init__(self, command, done, cwd=None, timeout=TIMEOUT):
-        self.command, self.done = command, done
+    def __init__(self, command, done, cwd=None, timeout=TIMEOUT, progress=None):
+        """progress(글): 출력이 나올 때마다 작업 스레드에서 부름 (실시간 출력 창용)."""
+        self.command, self.done, self.progress = command, done, progress
+        self.started = time.time()
         self.code, self.output, self.why = None, "", None       # why: "timeout" / "stop"
         bash = find_bash()
         if not bash:
@@ -122,12 +127,18 @@ class Job:
 
     def work(self):
         data = b""
+        self._dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
             while True:
                 chunk = self.proc.stdout.read1(4096)
                 if not chunk:
                     break
                 data = (data + chunk)[-KEEP_BYTES:]
+                if self.progress:
+                    try:
+                        self.progress(self._dec.decode(chunk))
+                    except Exception:
+                        traceback.print_exc()
             self.code = self.proc.wait()
         finally:
             self.timer.cancel()
