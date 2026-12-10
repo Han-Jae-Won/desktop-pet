@@ -156,8 +156,17 @@ class TrayMixin:
                                  checked=lambda i: self.settings["moments_on"]),
                 pystray.MenuItem("바탕화면 더블클릭으로 멈추기·움직이기", act(self.set_desk_dblclick),
                                  checked=lambda i: self.settings["desk_dblclick"]),
+                pystray.MenuItem("실행 담당 오른쪽 클릭 = 기본 프로그램 실행", act(lambda: self.toggle("run_rclick_default")),
+                                 checked=lambda i: self.settings["run_rclick_default"]),
                 pystray.MenuItem("알림 팝업 (5분 뒤·10분 뒤 미루기)", act(lambda: self.toggle("alert_popup")),
                                  checked=lambda i: self.settings["alert_popup"]),
+                pystray.MenuItem("맡은 일 표시", pystray.Menu(
+                    pystray.MenuItem("발밑 이름표", act(lambda: self.toggle_role_look("role_tag")),
+                                     checked=lambda i: self.settings["role_tag"]),
+                    pystray.MenuItem("색 고리", act(lambda: self.toggle_role_look("role_ring")),
+                                     checked=lambda i: self.settings["role_ring"]),
+                    pystray.MenuItem("마우스를 올리면 설명", act(lambda: self.toggle("role_hover")),
+                                     checked=lambda i: self.settings["role_hover"]))),
                 pystray.MenuItem("맡은 일 풍선 도움말", act(lambda: self.toggle("role_tips")),
                                  checked=lambda i: self.settings["role_tips"]),
                 pystray.MenuItem("친구끼리 부딪히면 싸우기", act(lambda: self.toggle("battle_on")),
@@ -219,6 +228,11 @@ class TrayMixin:
 
     def save_settings(self):
         prod.save_json(SETTINGS_FILE, self.settings)
+
+    def toggle_role_look(self, key):
+        self.toggle(key)
+        for p in self.pets:
+            p.refresh_tag()
 
     def toggle(self, key):
         self.settings[key] = not self.settings[key]
@@ -284,6 +298,10 @@ class TrayMixin:
                 self.health[kind] = 0
         if self.pomo_phase == "focus" and new.get("pomo_quiet") and not old["pomo_quiet"]:
             self.enter_quiet()
+        if (new.get("chat_w"), new.get("chat_h")) != (old["chat_w"], old["chat_h"]):
+            for w in self.chats.values():               # 열린 대화 창도 바로
+                if w.alive():
+                    w.apply_chat_size()
         self.update_sign()
         self.tray.update_menu()
 
@@ -291,7 +309,7 @@ class TrayMixin:
     def program_menu_items(self, act):
         """트레이 '프로그램 실행' 메뉴 (열 때마다 새로 만듦)."""
         for it in list(self.programs.items):
-            yield pystray.MenuItem(it["name"].replace("&", "&&"),
+            yield pystray.MenuItem(("★ " if it.get("default") else "") + it["name"].replace("&", "&&"),
                                    act(lambda it=it: self.run_program(it, tell=True)))
         if self.programs.items:
             yield pystray.Menu.SEPARATOR

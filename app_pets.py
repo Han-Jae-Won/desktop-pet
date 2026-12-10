@@ -22,7 +22,7 @@ class PetsMixin:
         if not forced and (not self.settings["battle_on"] or self.quiet() or self.away):
             return False
         for p in (a, b):
-            if (p.battle or p.chase or p.ball or p.state != "ground" or p.orient() != "floor"
+            if (p.battle or p.chase or p.ball or p.frozen or p.stay or p.state != "ground" or p.orient() != "floor"
                     or p.auto_hidden or p.act in ("sleep", "trick", "trickgo", "dizzy")
                     or p.trick_air or (p.battle_cool > 0 and not forced)):
                 return False
@@ -56,7 +56,7 @@ class PetsMixin:
         """술래잡기 시작. it을 안 주면 아무나 골라 가장 가까운 친구를 쫓게 함."""
         free = [p for p in self.pets if p.state == "ground" and not p.chase and not p.ball
                 and not p.auto_hidden and p.act not in ("trick", "dizzy", "sleep")
-                and not p.trick_air]
+                and not p.trick_air and not p.frozen and not p.stay]
         if it is None:
             if len(free) < 2:
                 return False
@@ -102,7 +102,7 @@ class PetsMixin:
         w = self.chats.pop(pet, None)
         if w:
             w.close()
-        pet.win.destroy()
+        pet.destroy()
         if pet in self.pets:
             self.pets.remove(pet)
         self.resting.insert(0, pet.to_dict())
@@ -192,6 +192,13 @@ class PetsMixin:
         self.save()
         return p
 
+    def open_pet_info(self, pet):
+        import petinfo
+        w = self.ui_windows.get("petinfo")
+        if w and w.alive():
+            w.close()
+        self.ui_windows["petinfo"] = petinfo.PetInfoWindow(self, pet)
+
     def open_chat(self, pet, hint=None):
         """hint: 입력 칸에 미리 넣어 둘 말 (맡은 일 풍선을 클릭했을 때)."""
         if pet not in self.pets:
@@ -201,6 +208,7 @@ class PetsMixin:
         w = self.chats.get(pet)
         if w and w.alive():
             w.show()
+            w.refresh()                                 # 별명·맡은 일이 바뀌었을 수 있음
             w.entry.focus_set()
         else:
             for p, old in list(self.chats.items()):     # 닫힌 창 정리
@@ -365,7 +373,7 @@ class PetsMixin:
         x, y, ground, state, grnd_left = pet.x, pet.y, pet.ground, pet.state, pet.ground_left
         holder = self.pomo_holder is pet
         i = self.pets.index(pet)
-        pet.win.destroy()
+        pet.destroy()
         new = Pet(self, None, d)
         new.x, new.y, new.ground, new.state, new.ground_left = x, y, ground, state, grnd_left
         new.act, new.act_ticks = "happy", 50

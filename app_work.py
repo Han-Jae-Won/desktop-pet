@@ -32,8 +32,36 @@ class WorkMixin:
             self.after_memo_change()
 
     def memo_delete(self, i):
+        if 0 <= i < len(self.memos.items):
+            self.trash = ("memo", dict(self.memos.items[i]), i)   # '되돌려줘'
         self.memos.delete(i)
         self.after_memo_change()
+
+    def undo_delete(self):
+        """방금 지운 할 일·메모·알림을 되살림. 반환: 대답."""
+        t = getattr(self, "trash", None)
+        if not t:
+            return "되돌릴 게 없어요. (방금 지운 할 일·메모·알림 하나만 되살릴 수 있어요)"
+        kind, it, pos = t
+        self.trash = None
+        if kind == "todo":
+            it = dict(it, id=max((x["id"] for x in self.todos.items), default=0) + 1)
+            self.todos.items.insert(min(pos, len(self.todos.items)), it)
+            self.todos.save()
+            self.after_todo_change()
+            return f"할 일 '{it['text']}'을(를) 되살렸어요."
+        if kind == "memo":
+            self.memos.items.insert(min(pos, len(self.memos.items)), it)
+            self.memos.save()
+            self.after_memo_change()
+            return "메모를 되살렸어요: " + it["text"].replace("\n", " ")[:40]
+        if it["at"] < time.time() and not prod.is_repeating(it["repeat"]):
+            return "그 알림은 이미 시간이 지나서 되살리지 않았어요."
+        it = dict(it, id=max((r["id"] for r in self.reminders), default=0) + 1)
+        self.reminders.append(it)
+        self.save_reminders()
+        self.tray.update_menu()
+        return f"알림 '{it['text']}'({fmt_when(it['at'])})을(를) 되살렸어요."
 
     def memo_to_todo(self, i):
         if 0 <= i < len(self.memos.items):
@@ -119,6 +147,9 @@ class WorkMixin:
         self.after_todo_change()
 
     def todo_delete(self, tid):
+        it = self.todos.get(tid)
+        if it:
+            self.trash = ("todo", dict(it), self.todos.items.index(it))
         self.todos.delete(tid)
         if self.pomo_task == tid:
             self.pomo_task = None
@@ -267,6 +298,9 @@ class WorkMixin:
             p.say(f"알겠어요! {fmt_when(at)}에 알려 줄게요" + (f" ({rl})" if rl else ""), 110)
 
     def delete_reminder(self, rid):
+        it = next((r for r in self.reminders if r["id"] == rid), None)
+        if it:
+            self.trash = ("reminder", dict(it), 0)
         self.reminders = [r for r in self.reminders if r["id"] != rid]
         self.save_reminders()
         self.tray.update_menu()

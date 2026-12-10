@@ -24,7 +24,7 @@ def real_path(path):
 
 
 class ProgramStore:
-    """[{id, name, path, args}] 등록한 프로그램 (등록한 순서)."""
+    """[{id, name, path, args, default?}] 등록한 프로그램 (등록한 순서). default: 기본 프로그램 (하나만)."""
     MAX_NAME = 40
 
     def __init__(self):
@@ -34,10 +34,23 @@ class ProgramStore:
             if (isinstance(d, dict) and isinstance(d.get("name"), str) and isinstance(d.get("path"), str)
                     and d["name"].strip() and d["path"].strip()):
                 self.items.append({"id": len(self.items) + 1, "name": d["name"].strip()[:self.MAX_NAME],
-                                   "path": d["path"], "args": str(d.get("args") or "")})
+                                   "path": d["path"], "args": str(d.get("args") or ""),
+                                   "default": bool(d.get("default")) and not any(i["default"] for i in self.items)})
 
     def save(self):
-        save_json(PROGRAMS_FILE, [{k: i[k] for k in ("name", "path", "args")} for i in self.items])
+        save_json(PROGRAMS_FILE, [dict({k: i[k] for k in ("name", "path", "args")}, **({"default": True} if i.get("default") else {}))
+                                  for i in self.items])
+
+    def default(self):
+        """기본 프로그램 (없으면 None)."""
+        return next((i for i in self.items if i.get("default")), None)
+
+    def set_default(self, pid):
+        """pid 를 기본으로 (None 이면 기본 없음). 바뀐 기본 프로그램 또는 None."""
+        for i in self.items:
+            i["default"] = i["id"] == pid
+        self.save()
+        return self.default()
 
     def get(self, pid):
         return next((i for i in self.items if i["id"] == pid), None)
@@ -63,7 +76,7 @@ class ProgramStore:
 
     def add(self, name, path, args=""):
         it = {"id": max((i["id"] for i in self.items), default=0) + 1, "name": name.strip(),
-              "path": path.strip().strip('"').strip(), "args": args.strip()}
+              "path": path.strip().strip('"').strip(), "args": args.strip(), "default": not self.items}
         self.items.append(it)
         self.save()
         return it
@@ -181,8 +194,9 @@ class ProgramWindow(Window):
         top.pack(fill="x")
         tk.Button(top, text="+ 프로그램 등록", font=BOLD, command=self.add).pack(side="left")
         self.call = tk.Button(top, text="실행 담당 부르기 (펫 +1)", font=FONT, command=self.call_pet)
-        tk.Label(w, text="실행 담당이나 슈퍼 비서에게 '이름 실행' 이라고 말하면 켜 줘요. 예: 메모장 실행",
-                 font=SMALL, fg="#777777", padx=12).pack(anchor="w")
+        tk.Label(w, text="실행 담당이나 슈퍼 비서에게 '이름 실행' 이라고 말하면 켜 줘요. 예: 메모장 실행\n"
+                         "★ 기본 프로그램은 실행 담당 펫을 오른쪽 클릭하면 바로 켜져요 (메뉴는 Shift+오른쪽 클릭).",
+                 font=SMALL, fg="#777777", padx=12, justify="left").pack(anchor="w")
         box = tk.Frame(w, padx=12, pady=8)
         box.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(box, highlightthickness=0, width=560, height=240)
@@ -222,6 +236,10 @@ class ProgramWindow(Window):
             self.app.programs.delete(it["id"])
             self.app.after_program_change()
 
+    def set_default(self, pid):
+        self.app.programs.set_default(pid)
+        self.app.after_program_change()
+
     def run(self, it):
         why = self.app.run_program(it)
         if why:
@@ -248,7 +266,12 @@ class ProgramWindow(Window):
             for text, cmd in (("✕", lambda it=it: self.remove(it)), ("수정", lambda it=it: self.open_form(it))):
                 tk.Button(row, text=text, font=SMALL, relief="flat", fg="#777777",
                           command=cmd).pack(side="right")
-            tk.Label(row, text=f"{n}. {it['name']}", font=BOLD, anchor="w").pack(side="left")
+            is_def = bool(it.get("default"))
+            tk.Button(row, text="★ 기본" if is_def else "☆ 기본으로", font=SMALL, relief="flat",
+                      fg="#e0a800" if is_def else "#999999",
+                      command=lambda it=it, d=is_def: self.set_default(None if d else it["id"])).pack(side="right")
+            tk.Label(row, text=f"{n}. {it['name']}" + ("  ★" if is_def else ""), font=BOLD, anchor="w",
+                     fg="#8a5a00" if is_def else "black").pack(side="left")
             ok = os.path.isfile(real_path(it["path"]))
             where = it["path"] + (f"  {it['args']}" if it["args"] else "")
             tk.Label(row, text=(where if len(where) <= 52 else "…" + where[-51:]) if ok else "파일을 찾을 수 없어요",

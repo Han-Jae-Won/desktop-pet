@@ -1,6 +1,7 @@
 """펫 한 마리 (Pet): 움직임, 말풍선, 곡예, 술래잡기, 메뉴"""
 import math
 import random
+import time
 import tkinter as tk
 
 from PIL import Image, ImageTk
@@ -9,12 +10,21 @@ import chatbot as bot
 import phrases as ph
 
 from winapi import (GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, monitor_at, monitor_info, user32, window_rect)
+    WS_EX_TOOLWINDOW, all_monitors, monitor_at, monitor_info, user32, window_rect)
 from config import is_night
 from art import (CHAR_GROUPS, CLIMB, COMMON_LINES, DEFAULT_ANIM, EXP, GRAVITY, H, IMAGE_CHARS, KEY,
     MAX_GROWTH, MAX_LEVEL, ORIENT_OF, ROT_STEPS, SPECIES, STAGES, VEC, W, WSIDE, body_height, build_images,
     char_label, clamp, exp_need, frame_pils, hard_alpha, is_outer, smooth_rotate, stage_of, wrap_text)
 from toys import BALL_R
+
+# 맡은 일별 아이콘·색 (발밑 이름표와 색 고리)
+ROLE_LOOK = {"super": ("👑", "#e0a800"), "todo": ("✅", "#e53935"), "memo": ("📝", "#f9a825"),
+             "reminder": ("⏰", "#fb8c00"), "pomo": ("🍅", "#d84315"), "health": ("💧", "#039be5"),
+             "timebox": ("📅", "#3949ab"), "habit": ("🌱", "#43a047"), "stats": ("📊", "#8e24aa"),
+             "run": ("🚀", "#546e7a"), "search": ("🔍", "#1e88e5"), "crawl": ("🕸", "#6d4c41"),
+             "news": ("📰", "#00897b"), "capture": ("📷", "#5e35b1"), "phrase": ("💬", "#ec407a")}
+TAG_FONT = ("Malgun Gothic", 9, "bold")
+HOVER_MS = 700                 # 마우스를 이만큼 올려 두면 맡은 일 설명
 
 
 # ---------------------------------------------------------------- 펫 -------
@@ -44,6 +54,11 @@ class Pet:
         self.lines = COMMON_LINES + sp["lines"] * 2
         self.hello = sp["hello"]
         self.greet_cool = 0
+        self.nick = str(saved.get("nick") or "")[:12]       # 별명 (없으면 캐릭터 이름)
+        self.stay = bool(saved.get("stay"))              # 이 자리에 머무르기 (돌아다니지 않음)
+        self.born = saved.get("born") or time.time()   # 처음 만난 때
+        self.frozen = False                               # 이 친구만 얼음 (저장하지 않음)
+        self.hover_job = None
         role = saved.get("role")
         self.role = role if role == bot.SUPER or role in bot.ROLES else None   # 맡은 일
         self.auto_super = False                # 슈퍼 비서가 없어서 잠깐 맡은 것
@@ -104,6 +119,10 @@ class Pet:
         self.canvas.bind("<B1-Motion>", self.on_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
         self.canvas.bind("<Button-3>", self.on_menu)
+        self.canvas.bind("<Enter>", self.hover_start)
+        self.canvas.bind("<Leave>", self.hover_stop)
+        self.tag_win = None                       # 발밑 이름표 창 (따로 띄움: 펫 그림 자리를 건드리지 않게)
+        self.tag_key = self.tag_geo = None
 
         self.place()
         self.win.update_idletasks()
@@ -148,8 +167,18 @@ class Pet:
         self.set_scale()
 
     def to_dict(self):
-        return {"species": self.species, "coat": self.coat, "level": self.level,
-                "exp": self.exp, "role": self.role, "speed_k": round(self.speed_k, 3)}
+        d = {"species": self.species, "coat": self.coat, "level": self.level,
+             "exp": self.exp, "role": self.role, "speed_k": round(self.speed_k, 3), "born": self.born}
+        if self.nick:
+            d["nick"] = self.nick
+        if self.stay:
+            d["stay"] = True
+        return d
+
+    @property
+    def name(self):
+        """화면에 보일 이름 (별명이 있으면 별명)."""
+        return self.nick or self.species
 
     def gain_exp(self, n):
         if self.level >= MAX_LEVEL:
@@ -187,6 +216,8 @@ class Pet:
         name = STAGES[self.stage][0]
         mbti = SPECIES[self.species].get("mbti")
         who = f"{self.species} ({mbti})" if mbti else self.species
+        if self.nick:
+            who = f"{self.nick} · {who}"
         if self.level >= MAX_LEVEL:
             return f"{who}  Lv.{self.level} {name} (최고 레벨)"
         return f"{who}  Lv.{self.level} {name}  EXP {self.exp}/{exp_need(self.level)}"
@@ -205,6 +236,9 @@ class Pet:
             self.place()
         else:
             self.win.withdraw()
+            if self.tag_win and self.tag_geo is not None:
+                self.tag_win.withdraw()
+                self.tag_geo = None
 
     # ----- 표시
     def orient(self):
@@ -235,6 +269,9 @@ class Pet:
     def keep_on_top(self):
         user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        if self.tag_win and self.tag_geo is not None:
+            user32.SetWindowPos(self.tag_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
     def set_frame(self, name):
         o = self.orient()
@@ -418,6 +455,9 @@ class Pet:
             self.say(random.choice(["Zzz...", "졸려... Zzz"]), self.act_ticks)
             return
         r = random.random()
+        if self.stay:                                     # 머무르기: 제자리에서 쉬기만
+            self.act, self.act_ticks = ("sleep", random.randint(200, 400)) if r < 0.15 else ("idle", random.randint(60, 160))
+            return
         if r < 0.5:
             self.act, self.act_ticks = "walk", random.randint(60, 240)
             if random.random() < 0.35:
@@ -470,6 +510,152 @@ class Pet:
         self.update_note()
         self.update_crown()
         self.update_umbrella()
+        self.update_tag()
+
+    # ----- 발밑 이름표·색 고리
+    def make_tag(self):
+        w = self.tag_win = tk.Toplevel(self.app.root)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.attributes("-transparentcolor", KEY)
+        w.configure(bg=KEY)
+        self.tag_cv = tk.Canvas(w, bg=KEY, highlightthickness=0, bd=0, width=10, height=10, cursor="hand2")
+        self.tag_cv.pack()
+        self.tag_cv.bind("<ButtonRelease-1>", lambda e: self.app.open_chat(self))
+        self.tag_cv.bind("<Button-3>", lambda e: self.on_menu(e, force=True))   # 이름표는 언제나 메뉴
+        self.tag_cv.bind("<Enter>", self.hover_start)
+        self.tag_cv.bind("<Leave>", self.hover_stop)
+        w.update_idletasks()
+        h = user32.GetParent(w.winfo_id()) or w.winfo_id()
+        user32.SetWindowLongW(h, GWL_EXSTYLE, user32.GetWindowLongW(h, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+        self.tag_hwnd = h
+
+    def tag_wanted(self):
+        s = self.app.settings
+        return bool(self.role and (s.get("role_tag") or s.get("role_ring")) and self.app.visible
+                    and not self.auto_hidden and self.state == "ground" and self.orient() == "floor"
+                    and self.shown[0] != "rot")
+
+    def update_tag(self):
+        if not self.tag_wanted():
+            if self.tag_win and self.tag_geo is not None:
+                self.tag_win.withdraw()
+                self.tag_geo = None
+            return
+        if not self.tag_win:
+            self.make_tag()
+        s = self.app.settings
+        icon, color = ROLE_LOOK.get(self.role, ("•", "#777777"))
+        label = ("슈퍼 비서" if self.role == bot.SUPER else bot.ROLES[self.role][0])
+        text = f"{icon} {label}" + (f" · {self.nick}" if self.nick else "") + (" ❄" if self.frozen else "") \
+            + (" 📌" if self.stay else "")
+        key = (text, color, s.get("role_tag"), s.get("role_ring"), self.sw)
+        c = self.tag_cv
+        if key != self.tag_key:
+            self.tag_key = key
+            c.delete("all")
+            font = self.app.tag_font
+            ring_w = int(self.sw * 0.85)
+            tw = font.measure(text) + 16 if s.get("role_tag") else 0
+            width = max(ring_w, tw) + 4
+            y = 0
+            if s.get("role_ring"):
+                c.create_oval((width - ring_w) / 2, 1, (width + ring_w) / 2, 11, outline=color, width=3)
+                y = 9
+            if s.get("role_tag"):
+                x0 = (width - tw) / 2
+                c.create_rectangle(x0, y + 2, x0 + tw, y + 20, fill=color, outline="#ffffff", width=1)
+                c.create_text(width / 2, y + 11, text=text, font=font, fill="#ffffff")
+                y += 22
+            c.config(width=width, height=max(y, 12))
+            self.tag_size = (width, max(y, 12))
+            self.tag_geo = None
+        width, height = self.tag_size
+        geo = (int(self.x - width / 2), int(self.y + self.y_off - 5))
+        old = self.tag_geo
+        if old is not None and geo != old and self.t % 2 and abs(geo[0] - old[0]) < 8 and geo[1] == old[1]:
+            return                                    # 걸을 땐 두 틱에 한 번만 옮김 (창 옮기기가 무거워서)
+        if geo != self.tag_geo:
+            if self.tag_geo is None:
+                self.tag_win.deiconify()
+                user32.SetWindowPos(self.tag_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            self.tag_win.geometry(f"{width}x{height}+{geo[0]}+{geo[1]}")
+            self.tag_geo = geo
+
+    def refresh_tag(self):
+        self.tag_key = None
+        self.update_tag()
+
+    # ----- 마우스를 올리면 맡은 일 설명
+    def hover_start(self, e=None):
+        if not self.app.settings.get("role_hover", True):
+            return
+        self.hover_stop()
+        self.hover_job = self.win.after(HOVER_MS, self.show_role_info)
+
+    def hover_stop(self, e=None):
+        if self.hover_job:
+            try:
+                self.win.after_cancel(self.hover_job)
+            except tk.TclError:
+                pass
+            self.hover_job = None
+
+    def role_info(self):
+        """(풍선 글, 입력 칸에 넣을 말)"""
+        if not self.role:
+            return f"{self.name}: 아직 맡은 일이 없어요", None
+        icon = ROLE_LOOK.get(self.role, ("", ""))[0]
+        if self.role == bot.SUPER:
+            return f"{icon} {self.name}는 슈퍼 비서! 무엇이든 말하면 담당을 불러 와요\n클릭해서 '도움말'", "도움말"
+        label, what, hints = bot.ROLES[self.role]
+        hint = hints[0].strip()
+        return f"{icon} {self.name}는 {label} 담당\n{what}\n클릭해서 '{hint.rstrip(':')}'", hints[0]
+
+    def show_role_info(self):
+        self.hover_job = None
+        if self.bubble or self.state == "drag" or self.auto_hidden:
+            return
+        text, hint = self.role_info()
+        self.say(text, 140, hint=hint)
+
+    def destroy(self):
+        self.hover_stop()
+        if self.tag_win:
+            self.tag_win.destroy()
+        self.win.destroy()
+
+    def set_stay(self, on):
+        self.stay = bool(on)
+        if self.stay and self.act == "walk":
+            self.act, self.act_ticks = "idle", 60
+        self.say("여기 있을게!" if self.stay else "다시 돌아다녀야지~", 60)
+        self.refresh_tag()
+        self.app.save()
+
+    def set_frozen(self, on):
+        self.frozen = bool(on)
+        if self.frozen:                               # 하던 놀이는 그만 (대결·술래잡기는 상대를 움직임)
+            if self.battle:
+                self.battle.cancel()
+            if self.chase:
+                self.end_chase()
+            self.ball = self.called = None
+        self.say("얼음!" if self.frozen else "땡!", 60)
+        self.refresh_tag()
+
+    def send_to_monitor(self, mon):
+        """다른 모니터 가운데 위에서 떨어지게."""
+        l, t, r, b = mon
+        if self.battle:
+            self.battle.cancel()
+        self.ball = self.called = None
+        self.x, self.y = (l + r) / 2 + random.randint(-80, 80), t + self.sh + 40
+        self.ground = None
+        self.fall(0, 0)
+        self.last_geo = None
+        self.place()
+        self.say("슝~ 왔다!", 60)
 
     def update_note(self):
         """메모를 맡았으면 손 옆에 메모지를 들고 다님 (바닥에 서 있을 때만)."""
@@ -1344,96 +1530,238 @@ class Pet:
             self.say("깜짝이야!", 50)
         self.app.open_chat(self, hint=hint)             # 클릭(펫·말풍선) = 대화 창
 
-    def on_menu(self, e):
+    def on_menu(self, e, force=False):
+        """오른쪽 클릭 메뉴: 맨 위에 이 친구가 맡은 일 바로가기, 그다음 이 친구 설정, 나머지는 묶어서.
+        실행 담당은 오른쪽 클릭하면 기본 프로그램을 바로 켬 (Shift+오른쪽 클릭·이름표 오른쪽 클릭은 메뉴)."""
+        app = self.app
+        self.hover_stop()
+        shift = bool(getattr(e, "state", 0) & 0x1)
+        if self.role == "run" and not force and not shift and app.settings.get("run_rclick_default", True):
+            it = app.programs.default()
+            if it:
+                why = app.run_program(it, tell=True)
+                if not why and not getattr(app, "run_tip_shown", False):
+                    app.run_tip_shown = True
+                    self.say(f"{it['name']} 실행! (메뉴는 Shift+오른쪽 클릭)", 120)
+                return
         m = tk.Menu(self.win, tearoff=0)
+        icon = ROLE_LOOK.get(self.role, ("", ""))[0]
         m.add_command(label=self.status_text(), state="disabled")
-        m.add_command(label=f"맡은 일: {self.app.role_label(self)}", state="disabled")
+        m.add_command(label=f"{icon} {app.role_label(self)}".strip() + (f" — {bot.ROLES[self.role][1]}" if self.role in bot.ROLES
+                      else " — 무엇이든 받아 담당을 불러요" if self.role == bot.SUPER else ""), state="disabled")
         m.add_separator()
-        m.add_command(label="대화하기", command=lambda: self.app.open_chat(self))
+        m.add_command(label="대화하기", command=lambda: app.open_chat(self))
+        self.role_menu(m)
+        m.add_separator()
+        # ----- 이 친구
+        m.add_command(label="이름 붙이기...", command=self.ask_nick)
+        m.add_command(label="정보 보기...", command=lambda: app.open_pet_info(self))
+        frozen = tk.BooleanVar(m, value=self.frozen)
+        stay = tk.BooleanVar(m, value=self.stay)
+        m.add_checkbutton(label="이 친구만 멈추기 (얼음)", variable=frozen, command=lambda: self.set_frozen(frozen.get()))
+        m.add_checkbutton(label="여기 머무르기 (돌아다니지 않기)", variable=stay, command=lambda: self.set_stay(stay.get()))
+        mons = sorted(set(all_monitors()))
+        if len(mons) > 1:
+            here = monitor_at(*self.center())
+            here = tuple(here[0]) if here else None
+            mm = tk.Menu(m, tearoff=0)
+            for i, mon in enumerate(mons, 1):
+                mark = "✓ " if here == mon else "    "
+                mm.add_command(label=f"{mark}{i}번 모니터 ({mon[2] - mon[0]}×{mon[3] - mon[1]})",
+                               command=lambda mon=mon: self.send_to_monitor(mon))
+            m.add_cascade(label="다른 모니터로 보내기", menu=mm)
         roles = tk.Menu(m, tearoff=0)
         for r in (bot.SUPER, *bot.ROLES):
             mark = "✓ " if self.role == r else "    "
-            roles.add_command(label=mark + self.app.role_name(r),
-                              command=lambda r=r: self.app.give_role(self, r))
+            roles.add_command(label=mark + ROLE_LOOK.get(r, ("", ""))[0] + " " + app.role_name(r),
+                              command=lambda r=r: app.give_role(self, r))
         m.add_cascade(label="맡은 일 바꾸기", menu=roles)
-        m.add_command(label="점프!", command=self.jump)
-        m.add_command(label="곡예 보여줘!", command=self.show_off)
-        m.add_command(label="특기 보여줘!", command=self.show_sig)
-        m.add_command(label="잠자기", command=self.go_sleep)
-        m.add_command(label="말 걸기", command=lambda: self.say(random.choice(self.lines)))
-        m.add_command(label="술래잡기 하자!", command=lambda: self.app.start_chase(self))
-        m.add_command(label="한판 붙자!", command=lambda: self.app.start_battle_any(self))
         m.add_separator()
-        if self.app.pomo_phase is None:
-            m.add_command(label=f"뽀모도로 시작 ({self.app.settings['pomo_focus']}분 집중)",
-                          command=lambda: self.app.pomo_start(self))
+        # ----- 놀기
+        play = tk.Menu(m, tearoff=0)
+        play.add_command(label="점프!", command=self.jump)
+        play.add_command(label="곡예 보여줘!", command=self.show_off)
+        play.add_command(label="특기 보여줘!", command=self.show_sig)
+        play.add_command(label="잠자기", command=self.go_sleep)
+        play.add_command(label="말 걸기", command=lambda: self.say(random.choice(self.lines)))
+        play.add_command(label="술래잡기 하자!", command=lambda: app.start_chase(self))
+        play.add_command(label="한판 붙자!", command=lambda: app.start_battle_any(self))
+        m.add_cascade(label="놀기", menu=play)
+        # ----- 더 보기 (다른 담당의 일도 바로)
+        more = tk.Menu(m, tearoff=0)
+        if app.pomo_phase is None:
+            more.add_command(label=f"뽀모도로 시작 ({app.settings['pomo_focus']}분 집중)",
+                             command=lambda: app.pomo_start(self))
         else:
-            m.add_command(label=self.app.pomo_status(), state="disabled")
-            m.add_command(label="계속" if self.app.pomo_paused is not None else "일시정지",
-                          command=self.app.pomo_toggle_pause)
-            m.add_command(label="뽀모도로 중지", command=self.app.pomo_stop)
-        m.add_command(label="할 일 알림 추가...", command=self.app.open_reminder_form)
-        m.add_command(label="빠른 메모...", command=lambda: self.app.open_window("memo"))
-        m.add_command(label="오늘 일정...", command=lambda: self.app.open_window("timebox"))
-        m.add_command(label="습관 체크...", command=lambda: self.app.open_window("habits"))
-        if self.app.memos.items:
-            m.add_command(label=f"메모 목록 ({len(self.app.memos.items)}개)",
-                          command=lambda: self.app.open_window("memos"))
-        progs = tk.Menu(m, tearoff=0)
-        for it in self.app.programs.items:
-            progs.add_command(label=it["name"], command=lambda it=it: self.app.run_program(it, tell=True))
-        if self.app.programs.items:
-            progs.add_separator()
-        progs.add_command(label="프로그램 등록·편집...", command=lambda: self.app.open_window("programs"))
-        m.add_cascade(label="프로그램 실행", menu=progs)
-        caps = tk.Menu(m, tearoff=0)
-        caps.add_command(label="영역 선택 캡처", command=self.app.start_capture)
-        caps.add_command(label="전체 화면 캡처", command=lambda: self.app.start_capture(full=True))
-        caps.add_command(label="캡처 목록 · PDF · 텍스트 추출...", command=lambda: self.app.open_window("captures"))
-        m.add_cascade(label="화면 캡처", menu=caps)
-        phr = tk.Menu(m, tearoff=0)
+            more.add_command(label=app.pomo_status(), state="disabled")
+            more.add_command(label="계속" if app.pomo_paused is not None else "일시정지",
+                             command=app.pomo_toggle_pause)
+            more.add_command(label="뽀모도로 중지", command=app.pomo_stop)
+        more.add_command(label=f"할 일 목록... ({len(app.todos.pending())}개 남음)",
+                         command=lambda: app.open_window("todo"))
+        more.add_command(label="할 일 알림 추가...", command=app.open_reminder_form)
+        more.add_command(label="빠른 메모...", command=lambda: app.open_window("memo"))
+        more.add_command(label=f"메모 목록... ({len(app.memos.items)}개)", command=lambda: app.open_window("memos"))
+        more.add_command(label="오늘 일정...", command=lambda: app.open_window("timebox"))
+        more.add_command(label="습관 체크...", command=lambda: app.open_window("habits"))
+        progs = tk.Menu(more, tearoff=0)
+        self.program_items(progs)
+        more.add_cascade(label="프로그램 실행", menu=progs)
+        caps = tk.Menu(more, tearoff=0)
+        caps.add_command(label="영역 선택 캡처", command=app.start_capture)
+        caps.add_command(label="전체 화면 캡처", command=lambda: app.start_capture(full=True))
+        caps.add_command(label="캡처 목록 · PDF · 텍스트 추출...", command=lambda: app.open_window("captures"))
+        more.add_cascade(label="화면 캡처", menu=caps)
+        phr = tk.Menu(more, tearoff=0)
         for k, (name, _, _) in ph.KINDS.items():
-            phr.add_command(label=f"{name} 보여줘", command=lambda k=k: self.app.phrase_now(k, pet=self))
-        phr.add_command(label="등록·편집...", command=lambda: self.app.open_window("phrases"))
-        m.add_cascade(label="명언 · 영어 회화 · 책 제목", menu=phr)
-        care = tk.Menu(m, tearoff=0)
-        care.add_command(label="물 마셨어 (+1잔)", command=lambda: self.app.record_health("water", 1, self))
-        care.add_command(label="스트레칭 했어 (+1번)", command=lambda: self.app.record_health("stretch", 1, self))
-        care.add_command(label=self.app.health_status(), state="disabled")
+            phr.add_command(label=f"{name} 보여줘", command=lambda k=k: app.phrase_now(k, pet=self))
+        phr.add_command(label="등록·편집...", command=lambda: app.open_window("phrases"))
+        more.add_cascade(label="명언 · 영어 회화 · 책 제목", menu=phr)
+        care = tk.Menu(more, tearoff=0)
+        care.add_command(label="물 마셨어 (+1잔)", command=lambda: app.record_health("water", 1, self))
+        care.add_command(label="스트레칭 했어 (+1번)", command=lambda: app.record_health("stretch", 1, self))
+        care.add_command(label=app.health_status(), state="disabled")
         care.add_separator()
         for secs, label in ((60, "1분"), (180, "3분 (라면)"), (300, "5분"), (600, "10분"), (1800, "30분")):
             care.add_command(label=f"타이머 {label}",
-                             command=lambda s=secs, l=label: self.say(self.app.start_timer(s, l.split()[-1].strip("()") if "라면" in l else "타이머", prefer=self), 70))
-        if self.app.timers:
-            care.add_command(label="타이머 모두 취소", command=lambda: self.say(self.app.cancel_timer("모두"), 60))
-        m.add_cascade(label="물 · 스트레칭 · 타이머", menu=care)
-        m.add_command(label=f"할 일 목록... ({len(self.app.todos.pending())}개 남음)",
-                      command=lambda: self.app.open_window("todo"))
-        m.add_separator()
-        sub = tk.Menu(m, tearoff=0)
-        sub.add_command(label="아무나", command=self.app.add_pet)
-        for name in self.app.char_list():
-            sub.add_command(label=char_label(name), command=lambda n=name: self.app.add_pet(n))
-        m.add_cascade(label="친구 추가", menu=sub)
+                             command=lambda s=secs, l=label: self.say(app.start_timer(s, "라면" if "라면" in l else "타이머", prefer=self), 70))
+        if app.timers:
+            care.add_command(label="타이머 모두 취소", command=lambda: self.say(app.cancel_timer("모두"), 60))
+        more.add_cascade(label="물 · 스트레칭 · 타이머", menu=care)
+        m.add_cascade(label="더 보기", menu=more)
+        # ----- 친구
+        fr = tk.Menu(m, tearoff=0)
+        sub = tk.Menu(fr, tearoff=0)
+        sub.add_command(label="아무나", command=app.add_pet)
+        for name in app.char_list():
+            sub.add_command(label=char_label(name), command=lambda n=name: app.add_pet(n))
+        fr.add_cascade(label="친구 추가", menu=sub)
         if IMAGE_CHARS:
-            sub2 = tk.Menu(m, tearoff=0)
-            for name in self.app.char_list():
+            sub2 = tk.Menu(fr, tearoff=0)
+            for name in app.char_list():
                 if name != self.species:
-                    sub2.add_command(label=char_label(name),
-                                     command=lambda n=name: self.app.change_char(self, n))
-            m.add_cascade(label="다른 캐릭터로 바꾸기", menu=sub2)
+                    sub2.add_command(label=char_label(name), command=lambda n=name: app.change_char(self, n))
+            fr.add_cascade(label="다른 캐릭터로 바꾸기", menu=sub2)
         if len(CHAR_GROUPS) > 1:
-            sub3 = tk.Menu(m, tearoff=0)
-            for gid, label in self.app.group_choices():
-                mark = "✓ " if self.app.settings["char_group"] == gid else "    "
-                sub3.add_command(label=mark + label, command=lambda g=gid: self.app.set_group(g))
-            m.add_cascade(label="캐릭터 그룹", menu=sub3)
-        m.add_command(label="이 친구 쉬게 하기", command=lambda: self.app.remove_pet(self))
-        m.add_command(label="모두 종료", command=self.app.quit)
+            sub3 = tk.Menu(fr, tearoff=0)
+            for gid, label in app.group_choices():
+                mark = "✓ " if app.settings["char_group"] == gid else "    "
+                sub3.add_command(label=mark + label, command=lambda g=gid: app.set_group(g))
+            fr.add_cascade(label="캐릭터 그룹", menu=sub3)
+        m.add_cascade(label="친구", menu=fr)
+        m.add_separator()
+        m.add_command(label="이 친구 쉬게 하기", command=lambda: app.remove_pet(self))
+        m.add_command(label="모두 종료", command=app.quit)
+        self.menu = m
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:
             m.grab_release()
+
+    def program_items(self, menu):
+        for it in self.app.programs.items:
+            menu.add_command(label=("★ " if it.get("default") else "") + it["name"],
+                             command=lambda it=it: self.app.run_program(it, tell=True))
+        if self.app.programs.items:
+            menu.add_separator()
+        menu.add_command(label="프로그램 등록·편집...", command=lambda: self.app.open_window("programs"))
+
+    def chat_with(self, text, send=False):
+        """대화 창을 열고 입력 칸에 text (send 면 바로 보냄)."""
+        self.app.open_chat(self, hint=None if send else text)
+        if send:
+            self.app.chat_send(self, text)
+
+    def role_menu(self, m):
+        """맡은 일 바로가기 (메뉴 맨 위)."""
+        app, r = self.app, self.role
+        if not r:
+            return
+        add = m.add_command
+        if r == bot.SUPER:
+            add(label="  ▸ 오늘 브리핑", command=lambda: self.chat_with("오늘 브리핑", send=True))
+            add(label="  ▸ 모두 모여!", command=lambda: self.chat_with("모두 모여!", send=True))
+            add(label="  ▸ 도움말 보기", command=lambda: self.chat_with("도움말", send=True))
+        elif r == "todo":
+            add(label="  ▸ 할 일 추가...", command=lambda: self.chat_with("할 일 추가: "))
+            add(label=f"  ▸ 할 일 목록 ({len(app.todos.pending())}개 남음)", command=lambda: self.chat_with("할 일 목록", send=True))
+            add(label="  ▸ 할 일 창 열기", command=lambda: app.open_window("todo"))
+        elif r == "memo":
+            add(label="  ▸ 빠른 메모...", command=lambda: app.open_window("memo"))
+            add(label=f"  ▸ 메모 목록 ({len(app.memos.items)}개)", command=lambda: app.open_window("memos"))
+            add(label="  ▸ 메모 찾기...", command=lambda: self.chat_with("메모 찾기 "))
+        elif r == "reminder":
+            add(label="  ▸ 알림 추가...", command=app.open_reminder_form)
+            add(label=f"  ▸ 알림 목록 ({len(app.reminders)}개)", command=lambda: self.chat_with("알림 목록", send=True))
+        elif r == "pomo":
+            if app.pomo_phase is None:
+                add(label=f"  ▸ 집중 시작 ({app.settings['pomo_focus']}분)", command=lambda: app.pomo_start(self))
+            else:
+                add(label="  ▸ " + ("계속" if app.pomo_paused is not None else "일시정지"), command=app.pomo_toggle_pause)
+                add(label="  ▸ 뽀모도로 중지", command=app.pomo_stop)
+            add(label="  ▸ 라면 3분", command=lambda: self.say(app.start_timer(180, "라면", prefer=self), 70))
+            add(label="  ▸ 10분 타이머", command=lambda: self.say(app.start_timer(600, "타이머", prefer=self), 70))
+        elif r == "health":
+            add(label="  ▸ 물 마셨어 (+1잔)", command=lambda: app.record_health("water", 1, self))
+            add(label="  ▸ 스트레칭 했어 (+1번)", command=lambda: app.record_health("stretch", 1, self))
+            add(label="  " + app.health_status(), state="disabled")
+        elif r == "timebox":
+            add(label="  ▸ 오늘 일정 창", command=lambda: app.open_window("timebox"))
+            add(label="  ▸ 일정 추가...", command=lambda: self.chat_with("15시에 회의 1시간 일정 추가"))
+        elif r == "habit":
+            add(label="  ▸ 습관 체크 창", command=lambda: app.open_window("habits"))
+            add(label="  ▸ 습관 추가...", command=lambda: self.chat_with("습관 추가: "))
+        elif r == "stats":
+            add(label="  ▸ 오늘 통계", command=lambda: self.chat_with("오늘 통계", send=True))
+            add(label="  ▸ 통계 창", command=lambda: app.open_window("stats"))
+            add(label="  ▸ 이번 주 리포트 열기", command=app.open_weekly_report)
+        elif r == "run":
+            d = app.programs.default()
+            if d:
+                add(label=f"  ▸ ★ {d['name']} 실행 (기본)", command=lambda: app.run_program(d, tell=True))
+            progs = tk.Menu(m, tearoff=0)
+            self.program_items(progs)
+            m.add_cascade(label="  ▸ 프로그램 실행", menu=progs)
+            pick = tk.Menu(m, tearoff=0)
+            for it in app.programs.items:
+                pick.add_command(label=("✓ " if it.get("default") else "    ") + it["name"],
+                                 command=lambda it=it: (app.programs.set_default(it["id"]), app.after_program_change(),
+                                                        self.say(f"기본 프로그램: {it['name']}", 70)))
+            pick.add_separator()
+            pick.add_command(label=("✓ " if not d else "    ") + "기본 없음",
+                             command=lambda: (app.programs.set_default(None), app.after_program_change()))
+            m.add_cascade(label="  ▸ 기본 프로그램 정하기", menu=pick, state="normal" if app.programs.items else "disabled")
+            add(label="  ▸ bash 명령...", command=lambda: self.chat_with("bash: "))
+        elif r == "search":
+            add(label="  ▸ 구글 검색...", command=lambda: self.chat_with("구글: "))
+        elif r == "crawl":
+            add(label="  ▸ 크롤링...", command=lambda: self.chat_with("크롤링: "))
+            add(label="  ▸ 크롤링 폴더 열기", command=app.open_crawl_folder)
+        elif r == "news":
+            add(label="  ▸ 오늘 뉴스", command=lambda: self.chat_with("오늘 뉴스", send=True))
+            add(label="  ▸ 오늘 날씨", command=lambda: self.chat_with("오늘 날씨", send=True))
+        elif r == "capture":
+            add(label="  ▸ 영역 선택 캡처", command=app.start_capture)
+            add(label="  ▸ 전체 화면 캡처", command=lambda: app.start_capture(full=True))
+            add(label="  ▸ 캡처 목록 · PDF · 글자 추출", command=lambda: app.open_window("captures"))
+        elif r == "phrase":
+            for k, (name, _, _) in ph.KINDS.items():
+                add(label=f"  ▸ {name} 보여줘", command=lambda k=k: app.phrase_now(k, pet=self))
+            add(label="  ▸ 등록·편집...", command=lambda: app.open_window("phrases"))
+
+    def ask_nick(self):
+        from tkinter import simpledialog
+        name = simpledialog.askstring("이름 붙이기", f"{self.species}에게 붙일 이름 (12자까지, 비우면 원래 이름)",
+                                      initialvalue=self.nick, parent=self.app.root)
+        if name is None:
+            return
+        self.nick = " ".join(name.split())[:12]
+        self.say(f"앞으로 {self.name}(이)라고 불러 줘!" if self.nick else f"다시 {self.species}야!", 80)
+        self.refresh_tag()
+        w = self.app.chats.get(self)
+        if w and w.alive():
+            w.refresh()
+        self.app.save()
 
     def show_sig(self):
         if not self.start_sig():

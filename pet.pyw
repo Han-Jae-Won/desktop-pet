@@ -71,6 +71,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.root = tk.Tk()
         self.root.withdraw()
         self.font = tkfont.Font(family="Malgun Gothic", size=-13, weight="bold")
+        self.tag_font = tkfont.Font(family="Malgun Gothic", size=9, weight="bold")   # 발밑 이름표
         self.crown_img = grid_image(CROWN, CROWN_PAL, 3)
         self.umbrella_img = grid_image(fun.UMBRELLA, fun.UMBRELLA_PAL, 3)
         self.heart_img = grid_image(HEART, HEART_PAL, 3)
@@ -182,8 +183,8 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
 
     def welcome(self):
         try:
-            self.tray.notify("트레이 아이콘을 클릭하면 숨기거나 보일 수 있어요.\n"
-                             "오른쪽 클릭으로 친구를 추가해 보세요!", "데스크톱 펫")
+            self.tray.notify("펫을 클릭하면 대화, 오른쪽 클릭하면 메뉴예요.\n"
+                             "마우스를 올리면 맡은 일을 알려 줘요. 모르면 '도움말'!", "데스크톱 펫")
         except Exception:
             pass
 
@@ -571,6 +572,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                 for p in self.pets:
                     if not p.auto_hidden:
                         p.tick_bubble()
+                        p.update_tag()
                 self.root.after(TICK, self.loop)
                 return
             for b in list(self.balls):
@@ -579,7 +581,12 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             if self.snow:                       # 모니터별 눈을 한 틱에 하나씩 번갈아 갱신
                 self.snow[self.n % len(self.snow)].update(len(self.snow))
             for p in list(self.pets):
-                if not p.auto_hidden:
+                if p.auto_hidden:
+                    continue
+                if p.frozen:                        # 이 친구만 얼음
+                    p.tick_bubble()
+                    p.update_tag()
+                else:
                     p.update()
                 if p.battle_cool > 0:
                     p.battle_cool -= 1

@@ -968,9 +968,11 @@ def center_on_primary(win, top_third=True):
 
 
 class Window:
-    """앱당 하나만 뜨는 보조 창의 공통 처리."""
+    """앱당 하나만 뜨는 보조 창의 공통 처리.
+    설정의 '창 크기'(win_w_pct, win_h_pct)만큼 키우거나 줄여서 엶 (auto_size=False 인 창은 스스로 정함)."""
     title = ""
     topmost = False
+    auto_size = True
 
     def __init__(self, app):
         self.app = app
@@ -981,8 +983,24 @@ class Window:
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.win.bind("<Escape>", lambda e: self.close())
         self.build()
+        if self.auto_size:
+            self.apply_size()
         center_on_primary(self.win)
         self.win.focus_force()
+
+    def apply_size(self):
+        """설정한 비율로 창 크기를 바꿈 (100% 면 그대로). 화면보다 커지지 않게."""
+        s = getattr(self.app, "settings", None) or {}
+        pw, ph = s.get("win_w_pct", 100), s.get("win_h_pct", 100)
+        if (pw, ph) == (100, 100):
+            return
+        self.win.update_idletasks()
+        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        w = min(sw - 40, max(200, int(self.win.winfo_reqwidth() * pw / 100)))
+        h = min(sh - 80, max(150, int(self.win.winfo_reqheight() * ph / 100)))
+        self.win.resizable(True, True)
+        self.win.minsize(min(w, self.win.winfo_reqwidth()), min(h, self.win.winfo_reqheight()))
+        self.win.geometry(f"{w}x{h}")
 
     def build(self):
         pass
@@ -1886,6 +1904,17 @@ class SettingsWindow(Window):
         check(row(right), "meeting_notes", "회의 메모 도우미 (시작 때 메모, 끝나면 후속 할 일)")
         check(row(right), "workset_suggest", "출근하면 출근 세트 권하기")
 
+        section(left, "창 크기")
+        f = row(left)
+        tk.Label(f, text="대화 창  폭", font=FONT).pack(side="left")
+        spin(f, "chat_w", 320, 1600, "px  높이")
+        spin(f, "chat_h", 300, 1400, "px")
+        f = row(left)
+        tk.Label(f, text="다른 창  폭", font=FONT).pack(side="left")
+        spin(f, "win_w_pct", 70, 250, "%  높이")
+        spin(f, "win_h_pct", 70, 250, "%")
+        note(left, "대화 창은 끌어서 크기를 바꾸면 그 크기를 기억해요. 다른 창은 다음에 열 때부터 적용돼요")
+
         section(right, "기타")
         check(row(right), "todo_sign", "다음 할 일 팻말 들고 다니기")
         check(row(right), "track_apps", "앱 사용 시간 기록 (이름만)")
@@ -1930,5 +1959,7 @@ class SettingsWindow(Window):
         split = lambda s: [x.strip() for x in s.replace("\n", ",").split(",") if x.strip()][:50]
         new["distract_words"] = split(self.words.get())
         new["meeting_ignore"] = split(self.ignore.get())
+        for key, lo, hi in (("chat_w", 320, 1600), ("chat_h", 300, 1400), ("win_w_pct", 70, 250), ("win_h_pct", 70, 250)):
+            new[key] = max(lo, min(hi, new[key]))
         self.app.apply_settings(new)
         self.close()

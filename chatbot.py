@@ -110,6 +110,116 @@ ROLES = {
                 "명언 추가: ", "영어 추가: ", "책 추가: "]),
 }
 SUPER_HINTS = ["오늘 브리핑", "모두 모여!", "도움말"]
+EXAMPLE_HEADS = {"💬 이렇게 말해 보세요", "이렇게도 말할 수 있어요:", "이렇게 말해 보세요:"}
+# 대화 속 링크: 웹 주소, 파일·폴더 경로 (C:\..., %LOCALAPPDATA%\...)
+LINK_RE = re.compile(r"https?://[^\s<>\"']+|(?:[A-Za-z]:\\|%[A-Za-z_]+%\\)[^\s<>\"'|?*]+")
+UNDO = re.compile(r"\s*(?:방금\s*(?:지운\s*(?:거|것)?\s*)?|지운\s*(?:거|것)\s*)?(?:되돌려|되살려|살려|복구해|원래대로)\S*(?:\s*(?:줘|주세요|줄래))?[.!~?]*\s*"
+                  r"|\s*(?:삭제|지우기)\s*(?:취소|되돌리기)\S*[.!~?]*\s*|\s*실행\s*취소[.!~?]*\s*")
+HELP_ASK = re.compile(r"도움말|도와줘|뭘? ?할 수 있|사용법|어떻게\s*(?:써|사용)")
+HELP_TOPICS = ["할 일", "메모", "알림", "뽀모도로", "건강", "실행", "캡처", "문장"]   # 슈퍼 비서 도움말 아래 단추
+# 담당별 도움말: (한 줄 소개, [(이렇게 말하면, 이렇게 돼요)], 알아 두면 좋은 것)
+HELP = {
+    "todo": ("해야 할 일을 적어 두고, 끝내면 지워 드려요.", [
+        ("할 일 추가: 우유 사기", "할 일 목록에 넣어요"),
+        ("할 일 추가: 보고서 금요일까지", "마감일도 같이 적어요"),
+        ("할 일 목록", "남은 일을 번호와 함께 보여 줘요"),
+        ("2번 완료", "2번 일을 끝낸 걸로 표시해요"),
+        ("2번 집중", "2번 일로 25분 집중을 시작해요"),
+        ("2번 마감 내일", "마감일을 바꿔요"),
+        ("2번 삭제", "지워요 (먼저 물어봐요)")],
+        "번호는 '할 일 목록'에 나와요. 방금 넣은 건 '그거 완료'라고 해도 돼요."),
+    "memo": ("떠오른 생각을 바로 적어 두고, 나중에 찾아 드려요.", [
+        ("메모: 회의실은 3층", "메모를 남겨요"),
+        ("메모: 장보기 #집", "#태그를 붙이면 메모 목록에서 모아 볼 수 있어요"),
+        ("메모 목록", "최근 메모를 보여 줘요"),
+        ("메모 찾기 회의", "'회의'가 들어간 메모를 찾아요"),
+        ("1번 메모 고정해줘", "중요한 메모를 맨 위에 둬요"),
+        ("2번 삭제", "지워요 (먼저 물어봐요)")],
+        "메모 목록 창에서 클릭하면 고칠 수 있고, 마크다운 파일로 내보낼 수도 있어요."),
+    "reminder": ("정한 시간이 되면 알려 드려요.", [
+        ("3시에 회의 알려줘", "오늘 오후 3시에 알려요 (5분 전에도 한 번)"),
+        ("30분 뒤에 빨래 꺼내라고 알려줘", "30분 뒤에 알려요"),
+        ("평일 9시에 출근 기록 알려줘", "월~금 아침마다 알려요"),
+        ("50분마다 물 마시기 알려줘", "50분마다 계속 알려요"),
+        ("알림 목록", "예약한 알림을 보여 줘요"),
+        ("1번 취소", "알림을 지워요 (먼저 물어봐요)")],
+        "알림이 울리면 오른쪽 아래 팝업에서 '5분 뒤'를 누르거나, '10분 뒤에 다시 알려줘'라고 하면 미뤄요."),
+    "pomo": ("집중 시간(25분)과 쉬는 시간(5분)을 재 드려요. 짧은 타이머도 맡아요.", [
+        ("집중 시작", "25분 집중을 시작해요. 친구가 남은 시간 팻말을 들고 다녀요"),
+        ("얼마나 남았어?", "남은 시간을 알려 줘요"),
+        ("일시정지 / 계속", "잠깐 멈추거나 다시 시작해요"),
+        ("건너뛰기 / 중지", "이번 단계를 넘기거나 그만해요"),
+        ("라면 3분", "3분 타이머를 맞춰요"),
+        ("10분 타이머", "10분 뒤에 알려요 (타이머는 5개까지)"),
+        ("타이머 취소", "타이머를 꺼요")],
+        "집중하는 동안에는 친구들이 조용히 해요. 시간은 트레이 → 생산성 설정에서 바꿔요."),
+    "health": ("물 마시기와 스트레칭을 세어 드려요.", [
+        ("물 마셨어", "물 한 잔을 기록해요"),
+        ("물 2잔", "두 잔을 한 번에 기록해요"),
+        ("스트레칭 했어", "스트레칭 한 번을 기록해요"),
+        ("오늘 물 몇 잔?", "오늘 기록과 목표를 알려 줘요"),
+        ("물 목표 10잔", "하루 목표를 바꿔요"),
+        ("물 한 잔 취소", "잘못 적은 걸 빼요")],
+        "목표를 채우면 친구들이 다 같이 축하해 줘요."),
+    "timebox": ("오늘 하루 시간표를 짜 드려요.", [
+        ("오늘 일정", "오늘 시간표를 보여 줘요"),
+        ("15시에 회의 1시간 일정 추가", "오후 3시부터 1시간을 회의로 잡아요"),
+        ("1번 삭제", "일정을 지워요"),
+        ("일정 창 열어줘", "끌어다 놓는 시간표 창을 열어요")],
+        "일정 시간이 되면 친구가 알려 줘요."),
+    "habit": ("매일 하고 싶은 일을 챙겨 드려요.", [
+        ("습관 추가: 물 마시기", "새 습관을 만들어요"),
+        ("습관 목록", "오늘 한 것과 안 한 것을 보여 줘요"),
+        ("1번 완료", "오늘 했다고 표시해요"),
+        ("1번 삭제", "습관을 지워요")],
+        "며칠 연속으로 했는지 세어 주고, 저녁에 안 한 습관을 알려 줘요."),
+    "stats": ("얼마나 집중했는지 숫자로 알려 드려요.", [
+        ("오늘 통계", "오늘 집중 시간·뽀모도로·할 일을 알려 줘요"),
+        ("이번 주 통계", "이번 주를 모아서 알려 줘요"),
+        ("통계 창 열어줘", "그래프가 있는 창을 열어요")],
+        "트레이 → 하루 기록 → '이번 주 리포트 열기'로 그래프 리포트도 볼 수 있어요."),
+    "run": ("등록해 둔 프로그램을 켜 드려요. bash 명령도 실행해요.", [
+        ("프로그램 등록", "켤 프로그램을 고르는 창을 열어요"),
+        ("프로그램 목록", "등록한 프로그램을 보여 줘요"),
+        ("메모장 실행", "등록한 이름으로 켜요"),
+        ("1번 실행", "번호로 켜요"),
+        ("실행", "번호를 물어봐요 ('네'라고 하면 ★기본 프로그램)"),
+        ("2번 기본으로", "기본 프로그램으로 정해요"),
+        ("bash: ls -la", "bash 명령을 실행하고 결과를 보여 줘요 (Git 설치 필요)"),
+        ("bash 중지", "돌고 있는 명령을 멈춰요")],
+        "실행 담당을 오른쪽 클릭하면 ★기본 프로그램이 바로 켜져요 (메뉴는 Shift+오른쪽 클릭이나 이름표 오른쪽 클릭)."),
+    "search": ("구글에서 찾아 브라우저로 열어 드려요.", [
+        ("구글: 제주도 맛집", "구글 검색 결과를 열어요"),
+        ("파이썬 정규식 검색해줘", "이렇게 말해도 돼요")],
+        "이때만 인터넷을 써요. 트레이 → 설정에서 인터넷 기능을 끌 수 있어요."),
+    "crawl": ("웹 페이지의 글을 모아 파일로 저장해 드려요.", [
+        ("크롤링: https://example.com", "그 페이지의 글을 모아요"),
+        ("크롤링: https://example.com 5페이지", "같은 사이트에서 5쪽까지 모아요 (최대 20쪽)"),
+        ("크롤링 폴더 열어줘", "모은 파일이 있는 폴더를 열어요"),
+        ("크롤링 중지", "멈춰요")],
+        "사이트의 규칙(robots.txt)을 지키고, 로그인해야 하는 곳은 못 모아요."),
+    "news": ("최신 뉴스와 날씨를 알려 드려요.", [
+        ("오늘 뉴스", "주요 뉴스 제목을 보여 줘요"),
+        ("뉴스: 반도체", "그 주제의 뉴스를 찾아요"),
+        ("1번 열어줘", "기사를 브라우저로 열어요"),
+        ("오늘 날씨", "지금 날씨와 오늘 기온을 알려 줘요"),
+        ("날씨 지역 강남구", "날씨 지역을 바꿔요 (구 이름도 돼요)")],
+        "뉴스와 날씨를 가져올 때만 인터넷을 써요."),
+    "capture": ("화면을 찍고, PDF나 글자로 바꿔 드려요.", [
+        ("캡처", "마우스로 끌어서 찍을 곳을 골라요"),
+        ("전체 화면 캡처", "화면 전체를 찍어요"),
+        ("텍스트 추출", "사진 속 글자를 뽑아서 복사해 둬요"),
+        ("PDF로 만들어줘", "찍은 것을 PDF로 묶어요"),
+        ("캡처 목록", "찍은 것을 보여 줘요")],
+        "캡처 창의 '표시하기'로 화살표·네모·형광펜을 그릴 수 있어요. 글자 뽑기는 인터넷 없이 해요."),
+    "phrase": ("명언·영어 회화·책 제목을 들려 드려요.", [
+        ("명언 보여줘", "명언 하나를 들려줘요"),
+        ("영어 보여줘", "영어 회화 문장을 들려줘요"),
+        ("책 보여줘", "책 제목을 들려줘요"),
+        ("명언 추가: 시작이 반이다 = 속담", "내 문장을 넣어요 (= 뒤는 덧붙이는 말)"),
+        ("문장 창 열어줘", "넣고 고치고 지우는 창을 열어요")],
+        "트레이 → '명언 · 영어 회화 · 책 제목'에서 보여 주는 간격과 종류를 골라요."),
+}
 NOUNS = {   # 담당을 알아보는 낱말
     "todo": r"할\s?일|투두|todo", "memo": r"메모", "reminder": r"알림|리마인더",
     "pomo": r"뽀모도로|뽀모|집중|타이머", "timebox": r"일정|스케줄|시간표",
@@ -413,6 +523,7 @@ class Brain:
         if not text:
             return []
         self.suggestions = []
+        self.suggest_title = "이걸 말한 건가요?"
         if self.pending:
             todo, self.pending = self.pending, None
             if YES.fullmatch(text):
@@ -426,13 +537,16 @@ class Brain:
         self.offered = {}
         said = text
         text = self.aliases().get(norm(text), text)  # 내가 정한 말
+        if UNDO.fullmatch(text):
+            return [(None, self.app.undo_delete())]
         follow = self.follow_up(text, role)
         if follow is not None:
             return [(None, follow)]
         snooze = self.snooze(text, role, pet)
         if snooze is not None:
             return snooze
-        out = self.tools(text, role, pet)            # 타이머·물·클립보드·날씨
+        out = None if HELP_ASK.search(text) and not is_add(text) else \
+            self.tools(text, role, pet)              # 타이머·물·클립보드·날씨 ('날씨 도움말'은 도움말로)
         if out is None:
             out = self.super(text, pet) if role == SUPER else [(None, self.specialist(text, role))]
         if orig and out and not self.pending and len(norm(orig)) <= 40:
@@ -520,7 +634,7 @@ class Brain:
             def remove():
                 self.last_made = None
                 app.todo_delete(it["id"])
-                return f"'{it['text']}'을(를) 지웠어요."
+                return f"'{it['text']}'을(를) 지웠어요. ('되돌려줘'라고 하면 다시 살려요)"
             return self.ask(f"방금 추가한 할 일 '{it['text']}'을(를) 지울까요?", remove)
         if done:
             return "완료는 할 일에만 있어요."
@@ -691,7 +805,12 @@ class Brain:
         small = self.small_talk(text)
         if small:
             return small
-        if not is_add(text) and re.search(r"도움말|도와줘|뭘? ?할 수 있", text):
+        if not is_add(text) and HELP_ASK.search(text):
+            topic = self.help_topic(text)
+            if topic and topic != role:
+                boss = self.app.super_pet()
+                return (f"그건 {ROLES[topic][0]} 담당 일이에요." + (f" 슈퍼 비서 {boss.species}에게 "
+                        f"'{ROLES[topic][0]} 도움말'이라고 물어보세요!" if boss else ""))
             return self.help(role)
         want = self.detect(text, role)
         if want and want != role:
@@ -701,7 +820,12 @@ class Brain:
         return self.run(role, text, plain=want is None)
 
     def super(self, text, pet):
-        if not is_add(text) and re.search(r"도움말|도와줘|뭘? ?할 수 있", text):
+        if not is_add(text) and HELP_ASK.search(text):
+            topic = self.help_topic(text)
+            if topic:
+                p = self.app.role_pet(topic)
+                who = f"{p.species}가 맡고 있어요." if p else "맡은 친구가 화면에 없으면 제가 대신 해요."
+                return [(None, self.help(topic, asked_super=True) + f"\n({ROLES[topic][0]} 일은 {who})")]
             return [(None, self.help(SUPER))]
         if command(CALL, text):
             called = self.call(text, pet)
@@ -759,10 +883,11 @@ class Brain:
             for p in others:
                 p.come_to(pet)
             return f"{len(others)}명을 모두 불렀어요!" if others else "지금은 저 혼자 있어요. 친구를 추가해 주세요!"
-        names = [p.species for p in app.pets] + list(app.char_list())
+        names = [p.nick for p in app.pets if getattr(p, "nick", "")] + [p.species for p in app.pets] + list(app.char_list())
         name = max((n for n in names if n in text), key=len, default=None)
         if name:
-            here = next((p for p in app.pets if p.species == name), None)
+            here = next((p for p in app.pets if getattr(p, "nick", "") == name), None) or \
+                next((p for p in app.pets if p.species == name), None)
             if here is pet:
                 return "저 여기 있어요!"
             here = here or app.summon(species=name)
@@ -808,29 +933,58 @@ class Brain:
             return f"오늘은 {lt.tm_year}년 {lt.tm_mon}월 {lt.tm_mday}일 {DAY_NAMES[lt.tm_wday]}요일이에요."
         return None
 
-    def help(self, role):
+    def help(self, role, asked_super=False):
+        """쉬운 도움말: 무엇을 하는지 한 줄, '이렇게 말하면 → 이렇게 돼요', 알아 두면 좋은 것."""
         if role == SUPER:
-            lines = ["저는 슈퍼 비서예요. 담당 친구를 불러 일을 시켜요."]
-            for r, (label, _, hints) in ROLES.items():
-                p = self.app.role_pet(r)
-                lines.append(f"· {label} ({p.species if p else '화면에 없음'}) 예: {hints[-1].strip()}")
-            return "\n".join(lines + ["· 부르기 예: 모두 모여, 메모 담당 불러줘", "· 오늘 브리핑 / 지금 몇 시 / 12*3 계산"])
-        more = {"todo": "할 일 추가: 우유 사기 / 할 일 추가: 보고서 금요일까지 / 2번 완료 / 2번 삭제 / 2번 집중 / 2번 마감 내일",
-                "memo": "메모: 회의 내용 / 메모 찾기 회의 / 메모 목록 / 2번 삭제",
-                "reminder": "3시에 회의 알려줘 / 평일 9시에 출근 기록 알려줘 / 50분마다 물 마시기 알려줘 / 알림 목록 / 1번 취소",
-                "pomo": "집중 시작 / 일시정지 / 계속 / 건너뛰기 / 중지 / 얼마나 남았어? / 라면 3분 / 10분 타이머 / 타이머 목록 / 타이머 취소",
-                "health": "물 마셨어 / 물 2잔 / 물 한 잔 취소 / 스트레칭 했어 / 오늘 물 몇 잔? / 물 목표 10잔 / 스트레칭 목표 6번",
-                "timebox": "오늘 일정 / 15시에 회의 1시간 일정 추가 / 1번 삭제 / 일정 창 열어줘",
-                "habit": "습관 목록 / 습관 추가: 물 마시기 / 1번 완료 / 1번 삭제",
-                "stats": "오늘 통계 / 이번 주 통계 / 통계 창 열어줘",
-                "run": "프로그램 목록 / 메모장 실행 / 1번 실행 / 프로그램 등록 / 프로그램 추가: 메모장 = C:\\Windows\\notepad.exe / 1번 삭제 / bash: ls -la / bash 중지",
-                "search": "구글: 제주도 맛집 / 파이썬 정규식 검색해줘",
-                "crawl": "크롤링: https://example.com / 크롤링: https://example.com 5페이지 / 크롤링 폴더 열어줘 / 크롤링 중지",
-                "news": "오늘 뉴스 / 뉴스: 반도체 / 경제 뉴스 알려줘 / 1번 열어줘 / 오늘 날씨 / 날씨 지역 부산",
-                "capture": "캡처 / 전체 화면 캡처 / PDF로 만들어줘 / 모두 PDF로 만들어줘 / 텍스트 추출 / 캡처 목록 / 2번 텍스트 추출 / 1번 삭제",
-                "phrase": "명언 보여줘 / 영어 보여줘 / 책 보여줘 / 명언 추가: 시작이 반이다 = 속담 / 영어 추가: Take your time. = 천천히 해. / "
-                          "책 추가: 데미안 = 헤르만 헤세 / 영어 회화 목록 / 책 2번 삭제 / 문장 창 열어줘"}[role]
-        return f"저는 {ROLES[role][0]} 담당이에요. {ROLES[role][1]}\n예: {more}"
+            here = [f"{ROLES[r][0]}({p.species})" for r in ROLES for p in [self.app.role_pet(r)] if p]
+            self.suggestions = [(t, f"{t} 도움말") for t in HELP_TOPICS[:4]]
+            self.suggest_title = "자세히 보기:"
+            return "\n".join([
+                "저는 슈퍼 비서예요. 하고 싶은 일을 편하게 말하면, 그 일을 맡은 친구를 불러서 해 줘요.",
+                "",
+                "💬 이렇게 말해 보세요",
+                "· 할 일 추가: 보고서 쓰기",
+                "· 30분 뒤에 빨래 꺼내라고 알려줘",
+                "· 메모: 회의실은 3층",
+                "· 라면 3분",
+                "· 오늘 브리핑  → 오늘 할 일·일정·날씨를 한 번에",
+                "· 모두 모여 / 메모 담당 불러줘  → 친구 부르기",
+                "",
+                "✨ 알아 두면 편해요",
+                "· 방금 넣은 건 '그거 지워', '그거 완료'로 가리켜요",
+                "· 자주 쓰는 말은 '말 등록: 퇴근 = 오늘 브리핑'처럼 줄여요",
+                "· 못 알아들으면 아래에 고를 수 있는 단추가 나와요",
+                "· 바탕화면 빈 곳을 더블클릭하면 친구들이 멈춰요 (다시 더블클릭하면 움직여요)",
+                "",
+                "📖 더 자세히: '할 일 도움말', '알림 도움말'처럼 물어보세요. (아래 단추도 있어요)",
+                "지금 화면의 담당: " + (", ".join(here) if here else "아직 없어요"),
+            ])
+        intro, examples, tip = HELP[role]
+        lines = [f"저는 {ROLES[role][0]} 담당이에요. {intro}", "", "💬 이렇게 말해 보세요"]
+        for s, d in examples:
+            lines += [f"· {s}", f"    → {d}"]
+        lines += ["", "💡 " + tip]
+        if not asked_super:
+            lines.append("지우거나 바꿀 땐 먼저 물어봐요. 다른 일은 왕관 쓴 슈퍼 비서에게 말해 주세요.")
+        return "\n".join(lines)
+
+    def help_topic(self, text):
+        """'할 일 도움말', '타이머 어떻게 써?' -> 담당 (없으면 None)."""
+        t = re.sub(r"도움말|도와줘|사용법|어떻게\s*(?:써|사용)\S*|뭘? ?할 수 있\S*", " ", text)
+        if not t.strip():
+            return None
+        for r, (label, _, _) in ROLES.items():
+            if label in t:
+                return r
+        if re.search(r"날씨", t):
+            return "news"
+        if re.search(r"타이머|라면", t):
+            return "pomo"
+        if re.search(r"물|스트레칭", t):
+            return "health"
+        if re.search(r"bash|배시", t, re.I):
+            return "run"
+        return detect(t)
 
     def briefing(self):
         app = self.app
@@ -905,7 +1059,7 @@ class Brain:
 
             def remove():
                 app.todo_delete(it["id"])
-                return f"'{it['text']}'을(를) 지웠어요."
+                return f"'{it['text']}'을(를) 지웠어요. ('되돌려줘'라고 하면 다시 살려요)"
             return self.ask(f"할 일 '{it['text']}'을(를) 지울까요?", remove)
         if not is_add(text) and re.search(r"마감", text) and number(text) is not None:
             it, why = self.choose("todo", text, items, lambda i: i["text"], noun)
@@ -982,7 +1136,7 @@ class Brain:
                 if i < 0:
                     return "이미 지워진 메모예요."
                 app.memo_delete(i)
-                return "메모를 지웠어요."
+                return "메모를 지웠어요. ('되돌려줘'라고 하면 다시 살려요)"
             return self.ask(f"메모 '{self.short(it['text'])}'을(를) 지울까요?", remove)
         if re.search(r"고정", text) and not is_add(text):
             it, why = self.choose("memo", text, items, lambda m: m["text"], noun + r"|고정\S*|풀어\S*|해제\S*")
@@ -1043,7 +1197,7 @@ class Brain:
 
             def remove():
                 app.delete_reminder(it["id"])
-                return "알림을 지웠어요."
+                return "알림을 지웠어요. ('되돌려줘'라고 하면 다시 살려요)"
             return self.ask(f"알림 '{self.reminder_label(it)}'을(를) 지울까요?", remove)
         at, rep, rest, problem = find_time(text)
         if problem:
@@ -1285,6 +1439,43 @@ class Brain:
             return self.program_add(body)
         if is_add(text):
             return self.program_add("")
+        # ----- 기본 프로그램
+        if re.search(r"기본", text):
+            d = store.default()
+            if re.search(r"해제|없애|빼|취소|지워|안\s*써", text):
+                store.set_default(None)
+                app.after_program_change()
+                return "기본 프로그램을 없앴어요." if d else "기본 프로그램이 원래 없어요."
+            if re.search(r"기본\s*(?:으로|프로그램으로|지정|설정|정해|바꿔)", text):
+                it, why = self.choose("run", text, items, lambda i: i["name"],
+                                      noun + r"|기본\S*|지정\S*|설정\S*|정해\S*|바꿔\S*|으로|해\s*줘|해줘")
+                if not it:
+                    return why
+                store.set_default(it["id"])
+                app.after_program_change()
+                return (f"'{it['name']}'을(를) 기본 프로그램으로 정했어요. "
+                        "실행 담당을 오른쪽 클릭하거나 '실행'이라고 한 뒤 '네'라고 하면 바로 켜져요.")
+            if command(RUN, text):
+                if not d:
+                    return "기본 프로그램이 없어요. '1번 기본으로'처럼 정해 주세요."
+                return app.run_program(d) or f"기본 프로그램 '{d['name']}'을(를) 실행했어요!"
+            return (f"기본 프로그램은 '{d['name']}'이에요. 실행 담당을 오른쪽 클릭하면 바로 켜져요." if d
+                    else "기본 프로그램이 없어요. '1번 기본으로'처럼 정해 주세요.")
+        # ----- '실행'만: 번호를 물어봄 / 번호만: 방금 보여 준 목록에서
+        if re.fullmatch(r"\s*(?:프로그램\s*)?(?:실행|켜|열어)(?:해|해\s*줘|해주세요|줘|좀|하기|할래|볼까)?[.!~?]*\s*", text):
+            if not items:
+                return "아직 등록한 프로그램이 없어요. '프로그램 등록'이라고 하면 등록 창을 열게요."
+            self.last["run"] = list(items[:10])
+            listing = self.numbered(items, lambda i: i["name"] + ("  ★기본" if i.get("default") else ""))
+            d = store.default()
+            if d:
+                return self.ask(f"어떤 걸 실행할까요? 번호를 말해 주세요.\n{listing}\n"
+                                f"('네'라고 하면 기본 프로그램 '{d['name']}'을(를) 켜요)",
+                                lambda: app.run_program(d) or f"'{d['name']}'을(를) 실행했어요!")
+            return f"어떤 걸 실행할까요? 번호를 말해 주세요.\n{listing}"
+        if re.fullmatch(r"\s*\d{1,2}\s*(?:번)?(?:\s*(?:실행|켜|요))?[.!~?]*\s*", text) and self.last.get("run"):
+            it, why = self.choose("run", text, items, lambda i: i["name"], noun)
+            return why if not it else app.run_program(it) or f"'{it['name']}'을(를) 실행했어요!"
         if command(DEL, text):
             it, why = self.choose("run", text, items, lambda i: i["name"], noun)
             if not it:
@@ -1309,7 +1500,7 @@ class Brain:
             return "프로그램 등록 창을 열었어요."
         if not wants and (not plain or LIST.search(text)):
             self.last["run"] = list(items[:10])
-            return (f"등록한 프로그램 {len(items)}개예요.\n" + self.numbered(items, lambda i: i["name"])) if items \
+            return (f"등록한 프로그램 {len(items)}개예요.\n" + self.numbered(items, lambda i: i["name"] + ("  ★기본" if i.get("default") else ""))) if items \
                 else "아직 등록한 프로그램이 없어요. '프로그램 등록'이라고 해 보세요."
         if wants:
             q = RUN.sub(" ", text)
@@ -1588,8 +1779,9 @@ class Brain:
 
 # ---------------------------------------------------------------- 대화 창 --
 class ChatWindow(Window):
-    """펫을 왼쪽 클릭하면 열리는 대화 창 (펫마다 하나)."""
+    """펫을 왼쪽 클릭하면 열리는 대화 창 (펫마다 하나). 크기는 설정(chat_w, chat_h), 끌어서 바꾸면 기억."""
     title = "대화"
+    auto_size = False
 
     def __init__(self, app, pet):
         self.pet = pet
@@ -1602,7 +1794,7 @@ class ChatWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(320, 320)
+        w.minsize(320, 300)
         self.head = tk.Label(w, font=prod.BOLD, anchor="w", padx=12, pady=8)
         self.head.pack(fill="x")
         bar = tk.Frame(w, padx=12)
@@ -1610,6 +1802,9 @@ class ChatWindow(Window):
         self.entry = tk.Entry(bar, font=FONT)
         self.entry.pack(side="left", fill="x", expand=True, ipady=4)
         self.entry.bind("<Return>", lambda e: self.send())
+        self.entry.bind("<Up>", lambda e: self.history_step(-1))
+        self.entry.bind("<Down>", lambda e: self.history_step(1))
+        self.entry.bind("<Escape>", lambda e: self.entry.delete(0, "end"))
         tk.Button(bar, text="보내기", font=FONT, command=self.send).pack(side="left", padx=(6, 0))
         self.hints = tk.Frame(w, padx=12, pady=6)
         self.hints.pack(side="bottom", fill="x")
@@ -1627,6 +1822,8 @@ class ChatWindow(Window):
         self.log.tag_configure("me", justify="right", foreground="#1a4f8a", lmargin1=60, lmargin2=60)
         self.log.tag_configure("pet", foreground="#222222", rmargin=40, lmargin2=10)
         self.log.tag_configure("name", foreground="#6d5ba8", font=SMALL)
+        self.log.tag_configure("url", foreground="#1a5fb4", underline=True)
+        self.log.tag_configure("cmd", foreground="#2e7d32", underline=True)
         if not self.pet.chat_log:
             self.pet.chat_log.append((self.pet.species, self.greeting()))
         self.refresh()
@@ -1641,25 +1838,58 @@ class ChatWindow(Window):
         label, what, _ = ROLES[self.pet.role]
         return f"{self.pet.hello} {label} 담당이에요. {what} ('도움말'로 자세히)"
 
+    def chat_size(self, area):
+        s = self.app.settings
+        l, t, r, b = area
+        return min(s.get("chat_w", 420), r - l - 20), min(s.get("chat_h", 520), b - t - 20)
+
+    def apply_chat_size(self):
+        x, y = self.pet.center()
+        w, h = self.chat_size(self.app.work_area(x, y))
+        self.win.geometry(f"{w}x{h}")
+
+    def on_resize(self, e):
+        """사용자가 끌어서 크기를 바꾸면 잠깐 뒤에 설정으로 저장."""
+        if e.widget is not self.win or not getattr(self, "placed", False):
+            return
+        if self.size_job:
+            self.win.after_cancel(self.size_job)
+        self.size_job = self.win.after(600, self.remember_size)
+
+    def remember_size(self):
+        self.size_job = None
+        if not self.alive():
+            return
+        w, h = self.win.winfo_width(), self.win.winfo_height()
+        s = self.app.settings
+        if (w, h) != (s.get("chat_w"), s.get("chat_h")) and w >= 300 and h >= 280:
+            s["chat_w"], s["chat_h"] = w, h
+            self.app.save_settings()
+
     def place_near(self):
-        """펫 옆, 그 모니터 안에."""
+        """펫 옆, 그 모니터 안에 (설정한 크기로)."""
         self.win.update_idletasks()
         x, y = self.pet.center()
         l, t, r, b = self.app.work_area(x, y)
-        w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight() + 40
+        w, h = self.chat_size((l, t, r, b))
         left = x + self.pet.sw / 2 + 20
         if left + w > r:
             left = x - self.pet.sw / 2 - 20 - w
         left = max(l, min(left, r - w))
         top = max(t, min(y - h / 2, b - h))
-        self.win.geometry(f"+{int(left)}+{int(top)}")
+        self.win.geometry(f"{int(w)}x{int(h)}+{int(left)}+{int(top)}")
+        self.size_job = None
+        self.win.after(400, lambda: setattr(self, "placed", True))    # 처음 놓을 때는 기억하지 않음
+        self.win.bind("<Configure>", self.on_resize, add="+")
 
     def refresh(self):
         """이름·담당·대화를 다시 그림."""
         if not self.alive():
             return
         p = self.pet
-        who = f"{p.species} · {self.app.role_label(p)}"
+        from petbody import ROLE_LOOK
+        icon = ROLE_LOOK.get(p.role, ("", ""))[0]
+        who = f"{icon} {p.name} · {self.app.role_label(p)}".strip()
         self.win.title(who)
         self.head.config(text=who)
         if self.hint_role != p.role:
@@ -1671,25 +1901,95 @@ class ChatWindow(Window):
                           command=lambda h=h: self.use_hint(h)).grid(row=i // 3, column=i % 3, sticky="ew",
                                                                      padx=(0, 4), pady=1)
         sugg = list(getattr(p.brain, "suggestions", []))
+        title = getattr(p.brain, "suggest_title", "이걸 말한 건가요?")
         if sugg != self.sugg_shown:
             self.sugg_shown = sugg
             for c in self.sugg.winfo_children():
                 c.destroy()
             if sugg:
-                tk.Label(self.sugg, text="이걸 말한 건가요?", font=SMALL, fg="#8a4b00").pack(side="left", padx=(0, 4))
+                tk.Label(self.sugg, text=title, font=SMALL, fg="#8a4b00").pack(side="left", padx=(0, 4))
             for label, send in sugg:
                 tk.Button(self.sugg, text=label, font=SMALL, relief="groove", bg="#fff4e0",
                           command=lambda s=send: self.use_hint(s)).pack(side="left", padx=(0, 4), pady=(4, 0))
         self.log.config(state="normal")
         self.log.delete("1.0", "end")
-        for name, text in p.chat_log:
+        for t in self.log.tag_names():
+            if t.startswith("L") and t[1:].isdigit():
+                self.log.tag_delete(t)
+        self.links = 0
+        last = max((i for i, (n, _) in enumerate(p.chat_log) if n is not None), default=-1)
+        for i, (name, text) in enumerate(p.chat_log):
             if name is None:
                 self.log.insert("end", text + "\n", "me")
             else:
                 self.log.insert("end", name + "\n", "name")
-                self.log.insert("end", text + "\n", "pet")
+                self.insert_rich(text, numbers=i == last)
         self.log.config(state="disabled")
         self.log.see("end")
+
+    # ----- 대화 속 링크: 주소·파일은 열고, 예문은 입력 칸에 넣음
+    def insert_rich(self, text, numbers=False):
+        """numbers: 마지막 대답의 '1. …' 목록 번호를 누를 수 있게 (누르면 입력 칸에 '1번 ')."""
+        examples = False
+        for line in text.split("\n"):
+            stripped = line.strip()
+            if stripped in EXAMPLE_HEADS:
+                examples = True
+            elif not stripped:
+                examples = False
+            if examples and stripped.startswith("· "):
+                body = stripped[2:]
+                said = re.split(r"\s{2,}→|\s→\s", body)[0].strip()
+                rest = body[len(said):] if body.startswith(said) else ""
+                self.log.insert("end", line[:len(line) - len(stripped)] + "· ", "pet")
+                parts = said.split(" / ")
+                for i, part in enumerate(parts):
+                    if i:
+                        self.log.insert("end", " / ", "pet")
+                    self.add_link(part, "cmd", lambda s=part: self.use_example(s))
+                self.log.insert("end", rest + "\n", "pet")
+                continue
+            m = re.match(r"(\s*)(\d{1,2})\. (?=\S)", line) if numbers else None
+            if m:
+                self.log.insert("end", m.group(1), "pet")
+                self.add_link(f"{m.group(2)}.", "cmd", lambda n=m.group(2): self.use_example(f"{n}번 "))
+                line = line[m.end() - 1:]
+            self.insert_urls(line + "\n")
+
+    def insert_urls(self, line):
+        pos = 0
+        for m in LINK_RE.finditer(line):
+            target = m.group(0).rstrip(".,)]}'\"…”’>")
+            self.log.insert("end", line[pos:m.start()], "pet")
+            if target.lower().startswith(("http://", "https://")):
+                self.add_link(target, "url", lambda u=target: net.open_url(u))
+            else:
+                self.add_link(target, "url", lambda p=target: self.open_path(p))
+            pos = m.start() + len(target)
+        self.log.insert("end", line[pos:], "pet")
+
+    def add_link(self, text, style, action):
+        tag = f"L{self.links}"
+        self.links += 1
+        self.log.insert("end", text, ("pet", style, tag))
+        self.log.tag_bind(tag, "<Button-1>", lambda e: action())
+        self.log.tag_bind(tag, "<Enter>", lambda e: self.log.config(cursor="hand2"))
+        self.log.tag_bind(tag, "<Leave>", lambda e: self.log.config(cursor=""))
+
+    def use_example(self, said):
+        """예문을 누르면 입력 칸에 넣음 (Enter 로 보내거나 고쳐서 보내기). ':' 로 끝나면 이어서 적게."""
+        said = said.strip()
+        self.entry.delete(0, "end")
+        self.entry.insert(0, said + (" " if said.endswith((":", "：")) else ""))
+        self.entry.icursor("end")
+        self.entry.focus_set()
+
+    def open_path(self, path):
+        path = os.path.expandvars(path)
+        if os.path.exists(path):
+            shell.startfile(path)
+        else:
+            self.app.notify(f"찾을 수 없어요: {path}")
 
     def use_hint(self, hint):
         """끝이 빈칸이면 이어서 적도록 입력 칸에, 아니면 바로 보냄."""
@@ -1699,8 +1999,21 @@ class ChatWindow(Window):
         if not hint.endswith(" "):
             self.send()
 
+    def history_step(self, d):
+        """↑/↓: 이 창에서 보낸 말 다시 불러오기."""
+        sent = [t for n, t in self.pet.chat_log if n is None]
+        if not sent:
+            return "break"
+        pos = getattr(self, "hist_pos", None)
+        self.hist_pos = max(0, min(len(sent), (len(sent) if pos is None else pos) + d))
+        self.entry.delete(0, "end")
+        if self.hist_pos < len(sent):
+            self.entry.insert(0, sent[self.hist_pos])
+        return "break"
+
     def send(self):
         text = self.entry.get().strip()
+        self.hist_pos = None
         if text:
             self.entry.delete(0, "end")
             self.app.chat_send(self.pet, text)
