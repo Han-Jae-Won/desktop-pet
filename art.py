@@ -316,6 +316,36 @@ def gait_frames(base, gait):
     return {"walk1": smooth_rotate(base, 6), "walk2": smooth_rotate(base, -6)}   # 뒤뚱
 
 
+def put_image_hat(img):
+    """그림 캐릭터에 산타 모자: 크기는 그림의 짧은 쪽에 맞추고(옆으로 긴 그림에 큰 모자가 되지 않게),
+    자리는 윤곽이 가장 높은 곳(머리·지붕) 위에, 모자 아래쪽 1/3이 겹치게."""
+    w, h = img.size
+    hs = max(2, round(min(w, h) * 0.55 / 12))        # 모자 그림은 12칸 폭
+    hat = grid_to_pil([row[3:15] for row in SANTA_HAT], palette({}), hs)
+    hw, hh = hat.size
+    a = img.getchannel("A").load()
+    tops = []                                        # 열마다 그림이 시작하는 높이 (없으면 h)
+    for x in range(w):
+        y = 0
+        while y < h and a[x, y] < 128:
+            y += 1
+        tops.append(y)
+    win = max(1, min(w, hw))
+    best_x, best_top = 0, h
+    for x0 in range(0, w - win + 1):                 # 모자 폭만큼 가장 높은(위쪽) 자리
+        part = sorted(tops[x0:x0 + win])
+        top = part[len(part) // 2]                   # 가운데 값: 안테나 같은 가는 끝은 무시
+        if top < best_top:
+            best_x, best_top = x0, top
+    hx = max(0, min(w - hw, best_x + (win - hw) // 2))
+    hy = best_top + hh // 3 - hh                     # 모자 아래 1/3이 머리에 겹침
+    lift = max(0, -hy)
+    canvas = Image.new("RGBA", (w, h + lift), (0, 0, 0, 0))
+    canvas.paste(img, (0, lift))
+    canvas.alpha_composite(hat, (hx, hy + lift))
+    return canvas
+
+
 def image_frames(path, height, hat=False, gait="waddle"):
     """그림 캐릭터 한 장으로 동작별 그림 만들기: 걷기는 걸음걸이(gait)대로, 기쁨은 납작,
     떨어질 땐 길쭉, 잘 땐 옆으로 누움. "base" 는 특기 동작용 원래 그림."""
@@ -323,14 +353,8 @@ def image_frames(path, height, hat=False, gait="waddle"):
     k = min(height / src.height, 1.3 * height / src.width)
     base = hard_alpha(src.resize((max(1, round(src.width * k)), max(1, round(src.height * k))),
                                  Image.LANCZOS))
-    if hat:                                          # 산타 모자를 머리 위에 씌움
-        hs = max(3, round(base.width / 14))
-        hat_img = grid_to_pil([row[3:15] for row in SANTA_HAT], palette({}), hs)
-        top = hat_img.height * 2 // 3                # 모자 아래쪽 1/3은 머리에 겹침
-        canvas = Image.new("RGBA", (base.width, base.height + top), (0, 0, 0, 0))
-        canvas.paste(base, (0, top))
-        canvas.alpha_composite(hat_img, ((base.width - hat_img.width) // 2, 0))
-        base = canvas
+    if hat:
+        base = put_image_hat(base)
     w, h = base.size
     frames = {
         "base": base,
