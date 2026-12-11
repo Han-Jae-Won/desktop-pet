@@ -520,11 +520,22 @@ class Brain:
             worker.come_to(pet, "명령 실행할게!")
             return [(None, f"실행 담당 {worker.species}을(를) 불렀어요!"), (worker, answer)]
         return [(None, answer)]
-
+    
     def answer(self, text, role, pet):
         text = " ".join(text.split()) if "\n" not in text else text.strip()
         if not text:
             return []
+
+        # ----- cl / clear 입력 시 대화창 비우기 및 인삿말 재출력 -----
+        if text.casefold() in ("cl", "clear", "대화 지우기", "대화지우기"):
+            if pet:
+                pet.chat_log.clear()
+                w = self.app.chats.get(pet)
+                greeting_msg = w.greeting() if w else f"{pet.hello} 대화 내역을 지웠어요!"
+                return [(pet, greeting_msg)]
+            return [(None, "대화 창을 깨끗이 지웠어요!")]
+        # -------------------------------------------------------------
+
         self.suggestions = []
         self.suggest_title = "이걸 말한 건가요?"
         if self.pending:
@@ -553,11 +564,11 @@ class Brain:
         if out is None:
             out = self.super(text, pet) if role == SUPER else [(None, self.specialist(text, role))]
         if orig and out and not self.pending and len(norm(orig)) <= 40:
-            out = out[:-1] + [(out[-1][0], out[-1][1] + f"\n\n앞으로 '{orig}'라고 해도 이렇게 알아들을까요?")]
+            out = out[:-1] + [(out[-1], out[-1] + f"\n\n앞으로 '{orig}'라고 해도 이렇게 알아들을까요?")]
             self.pending = lambda: self.alias_add(orig, said)
-            out[-1] = (out[-1][0], out[-1][1] + " (네 / 아니요)")
+            out[-1] = (out[-1], out[-1] + " (네 / 아니요)")
         return out
-
+        
     # ----- 내가 정한 말 (별명): '말 등록: 퇴근 = 오늘 요약'
     def aliases(self):
         data = prod.load_json(ALIASES_FILE, {})

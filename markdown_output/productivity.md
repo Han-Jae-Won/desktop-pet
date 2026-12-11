@@ -1,0 +1,1978 @@
+# productivity.py
+
+## 파일 정보
+- 파일명: productivity.py
+- 언어: Python
+- 원본 파일: productivity.py
+
+## 소스 코드
+
+````python
+"""
+데스크톱 펫 생산성 기능 모음 (pet.pyw 에서 불러 씀).
+
+- 시간 해석: '오후 3시', '30분 후', '내일 9시' -> 시각
+- 반복 규칙: 매일 / 평일 / 주말 / 매주 / 요일 선택
+- 통계: 하루별 뽀모도로·집중·자리에 있던 시간·할 일·딴짓·앱 사용 시간
+- 앱 사용 시간: 맨 앞 창의 프로그램 이름 (창 제목은 저장하지 않음)
+- 전역 단축키: Ctrl+Alt+P/R/H/L/S/M
+- 창: 할 일 목록, 집중 통계, 할 일 알림 추가, 생산성 설정, 빠른 메모, 메모 목록,
+      오늘 계획, 오늘 회고, 일지
+- 회의 감지: 카메라·마이크를 쓰는 앱 (Windows 사용 기록 레지스트리)
+- 집중 배경음: 빗소리·백색소음·갈색소음 (직접 만들어 저장)
+- 주간 리포트(HTML) / 통계 CSV
+모든 기록은 이 PC 안(%LOCALAPPDATA%\\DesktopPets)에만 저장됨.
+"""
+import array
+import csv
+import ctypes
+import json
+import math
+import os
+import random
+import re
+import threading
+import time
+import tkinter as tk
+import traceback
+import wave
+import winreg
+from ctypes import wintypes as wt
+
+DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "DesktopPets")
+TODOS_FILE = os.path.join(DATA_DIR, "todos.json")
+STATS_FILE = os.path.join(DATA_DIR, "stats.json")
+MEMOS_FILE = os.path.join(DATA_DIR, "memos.json")
+JOURNAL_FILE = os.path.join(DATA_DIR, "journal.json")
+REPORTS_DIR = os.path.join(DATA_DIR, "reports")
+SOUNDS_DIR = os.path.join(DATA_DIR, "sounds")
+DAY_NAMES = "월화수목금토일"
+FONT, SMALL, BOLD = ("Malgun Gothic", 10), ("Malgun Gothic", 9), ("Malgun Gothic", 10, "bold")
+
+
+def load_json(path, default):
+    """깨진 파일이면 가장 최근 백업에서 되살려 읽음 (backup.recover)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except OSError:
+        return default
+    except ValueError:
+        import backup
+        data = backup.recover(path)
+        return default if data is None else data
+
+
+def save_json(path, data):
+    """임시 파일에 다 쓰고 디스크에 내린 뒤 바꿔치기 (쓰다가 꺼져도 원래 파일은 그대로)."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        traceback.print_exc()
+        return False
+
+
+def today_str(t=None):
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def fmt_minutes(m):
+    m = int(round(m))
+    if m < 60:
+        return f"{m}분"
+    return f"{m // 60}시간" + (f" {m % 60}분" if m % 60 else "")
+
+
+# ---------------------------------------------------------------- 시간 -----
+def parse_when(text, now=None):
+    """'15:30', '오후 3시', '3시 반', '30분 후', '1시간 20분 후', '내일 9시' -> 시각(epoch).
+    알아볼 수 없으면 None. 오전/오후가 없는 1~12시는 가장 가까운 앞으로의 시각."""
+    now = time.time() if now is None else now
+    s = " ".join(text.split())
+    if not s:
+        return None
+    days = 0
+    m = re.fullmatch(r"(내일|모레)\s*(.*)", s)
+    if m:
+        days, s = (1 if m.group(1) == "내일" else 2), m.group(2)
+    # 몇 분 / 몇 시간 뒤
+    m = re.fullmatch(r"(?:(\d+)\s*시간)?\s*(?:(\d+)\s*분)?\s*(?:후|뒤|있다가)?", s)
+    if m and (m.group(1) or m.group(2)) and not days:
+        sec = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60
+        return now + sec if sec > 0 else None
+    # 시각
+    m = re.fullmatch(r"(오전|오후|아침|저녁|밤|낮|새벽)?\s*(\d{1,2})\s*"
+                     r"(?::\s*(\d{1,2})|시\s*(?:(\d{1,2})\s*분?|(반))?)\s*(?:에)?", s)
+    if not m:
+        return None
+    ampm, h = m.group(1), int(m.group(2))
+    mi = 30 if m.group(5) else int(m.group(3) or m.group(4) or 0)
+    if h > 23 or mi > 59:
+        return None
+    if ampm in ("오후", "저녁", "밤") and h < 12:
+        h += 12
+    elif ampm in ("오전", "아침", "새벽") and h == 12:
+        h = 0
+    elif ampm == "낮" and h < 7:
+        h += 12
+    if ampm or h == 0 or h >= 13:
+        hours = [h % 24]
+    else:
+        # 오전/오후가 없으면 가까운 쪽. 단 새벽(0~6시)은 '새벽'이라고 해야만 그렇게 봄
+        hours = sorted(x for x in {h % 24, (h + 12) % 24} if x >= 7)
+    lt = time.localtime(now)
+    best = None
+    for d in ((days,) if days else (0, 1)):
+        for hh in hours:
+            t = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + d, hh, mi, 0, 0, 0, -1))
+            if t > now and (best is None or t < best):
+                best = t
+        if best:
+            return best
+    return best
+
+
+def fmt_when(t, now=None):
+    """'오후 3:30' / '내일 오전 9:00' / '11/28(토) 오후 3:00'"""
+    now = time.time() if now is None else now
+    lt, ln = time.localtime(t), time.localtime(now)
+    ampm = "오전" if lt.tm_hour < 12 else "오후"
+    hm = f"{ampm} {(lt.tm_hour % 12) or 12}:{lt.tm_min:02d}"
+    day = round((time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+                 - time.mktime((ln.tm_year, ln.tm_mon, ln.tm_mday, 0, 0, 0, 0, 0, -1))) / 86400)
+    if day == 0:
+        return hm
+    if day == 1:
+        return "내일 " + hm
+    return f"{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]}) " + hm
+
+
+def time_today(hhmm, now=None):
+    """'18:00' -> 오늘 그 시각(epoch). 형식이 틀리면 None."""
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", hhmm or "")
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    lt = time.localtime(time.time() if now is None else now)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, int(m.group(1)), int(m.group(2)),
+                        0, 0, 0, -1))
+
+
+# ---------------------------------------------------------------- 반복 -----
+REPEAT_CHOICES = [("none", "반복 안 함"), ("daily", "매일"), ("weekdays", "평일만 (월~금)"),
+                  ("weekends", "주말만 (토·일)"), ("weekly", "매주 같은 요일"),
+                  ("days", "요일 직접 고르기"), ("interval", "몇 분마다")]
+
+
+def is_repeating(rep):
+    return (rep or {}).get("type", "none") != "none"
+
+
+def repeat_days(rep):
+    """반복하는 요일 집합(0=월). 반복 안 하면 None."""
+    kind = (rep or {}).get("type", "none")
+    if kind == "daily":
+        return set(range(7))
+    if kind == "weekdays":
+        return {0, 1, 2, 3, 4}
+    if kind == "weekends":
+        return {5, 6}
+    if kind in ("weekly", "days"):
+        return set(rep.get("days") or []) or None
+    return None
+
+
+def add_day(t):
+    lt = time.localtime(t)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, lt.tm_hour, lt.tm_min,
+                        lt.tm_sec, 0, 0, -1))
+
+
+def align_to_repeat(t, rep):
+    """처음 시각이 반복 요일이 아니면 다음 반복 요일로 미룸 (예: 평일만인데 토요일)."""
+    days = repeat_days(rep)
+    if days:
+        for _ in range(8):
+            if time.localtime(t).tm_wday in days:
+                break
+            t = add_day(t)
+    return t
+
+
+def next_occurrence(t, rep, now):
+    """반복 알림의 다음 시각 (now 이후, 반복 요일 중 / 간격 반복이면 n분 뒤)."""
+    if (rep or {}).get("type") == "interval":
+        step = max(1, int(rep.get("minutes", 60))) * 60
+        while t <= now:
+            t += step
+        return t
+    days = repeat_days(rep) or set(range(7))
+    for _ in range(400):
+        t = add_day(t)
+        if t > now and time.localtime(t).tm_wday in days:
+            return t
+    return t
+
+
+def repeat_label(rep):
+    kind = (rep or {}).get("type", "none")
+    if kind == "none":
+        return ""
+    if kind == "interval":
+        return f"{rep.get('minutes', 60)}분마다" + (", 회의 땐 미룸" if rep.get("skip_meeting") else "")
+    if kind in ("weekly", "days"):
+        days = sorted(rep.get("days") or [])
+        names = "·".join(DAY_NAMES[d] for d in days)
+        return f"매주 {names}" if kind == "weekly" else names
+    return {"daily": "매일", "weekdays": "평일", "weekends": "주말"}[kind]
+
+
+# ---------------------------------------------------------------- 통계 -----
+class Stats:
+    """하루별 기록. {날짜: {pomo, focus_min, active_min, todos_done, distract, apps:{이름: 초}}}"""
+    KEYS = ("pomo", "focus_min", "active_min", "todos_done", "distract", "battles", "meeting_min", "water", "stretch")
+
+    def __init__(self):
+        data = load_json(STATS_FILE, {})
+        self.data = data if isinstance(data, dict) else {}
+        self.dirty = False
+
+    def day(self, date=None):
+        date = date or today_str()
+        d = self.data.setdefault(date, {})
+        for k in self.KEYS:
+            d.setdefault(k, 0)
+        for k in ("apps", "tasks", "hours"):     # tasks: 할 일별 집중 초, hours: 시간대별 집중 초
+            if not isinstance(d.get(k), dict):
+                d[k] = {}
+        return d
+
+    # ----- 출퇴근 (그날 처음·마지막으로 PC를 쓴 시각)
+    def mark_present(self, now, idle):
+        d = self.day(today_str(now))
+        if not d.get("start"):
+            d["start"] = now - idle
+            self.dirty = True
+            return True                          # 오늘 첫 출근
+        d["end"] = now
+        self.dirty = True
+        return False
+
+    @staticmethod
+    def work_minutes(d):
+        if d.get("start") and d.get("end") and d["end"] > d["start"]:
+            return (d["end"] - d["start"]) / 60
+        return 0
+
+    def week_work_minutes(self, t=None):
+        return sum(self.work_minutes(d) for _, _, d in self.week_days(t))
+
+    # ----- 시간대별 집중 (히트맵)
+    def add_focus_second(self, now):
+        hours = self.day(today_str(now))["hours"]
+        h = str(time.localtime(now).tm_hour)
+        hours[h] = hours.get(h, 0) + 1
+        self.dirty = True
+
+    def heat(self, weeks=4):
+        """요일(0=월) x 시간(0~23) 평균 집중 분. 반환: (7x24 표, 날짜 수)."""
+        sums = [[0.0] * 24 for _ in range(7)]
+        counts = [0] * 7
+        now = time.time()
+        for i in range(weeks * 7):
+            t = now - i * 86400
+            d = self.data.get(today_str(t))
+            wd = time.localtime(t).tm_wday
+            counts[wd] += 1
+            if d and isinstance(d.get("hours"), dict):
+                for h, sec in d["hours"].items():
+                    sums[wd][int(h)] += sec / 60
+        return [[sums[w][h] / max(1, counts[w]) for h in range(24)] for w in range(7)], weeks
+
+    def best_slots(self, n=3, min_total=50):
+        """집중이 잘 된 (요일, 시) 상위 n개. 4주 합계가 min_total 분 이상인 칸만."""
+        table, weeks = self.heat()
+        slots = [(table[w][h] * weeks, w, h) for w in range(7) for h in range(24)]
+        slots = [s for s in slots if s[0] >= min_total]
+        return [(w, h) for _, w, h in sorted(slots, reverse=True)[:n]]
+
+    def add_task(self, text, sec):
+        tasks = self.day()["tasks"]
+        tasks[text] = tasks.get(text, 0) + sec
+        self.dirty = True
+
+    def streak(self, goal, weekdays_only=True):
+        """하루 목표(뽀모도로 goal개)를 며칠 연속 달성했는지. 오늘은 달성했으면 포함,
+        아직이면 어제부터 셈. weekdays_only면 주말은 건너뜀."""
+        if goal <= 0:
+            return 0
+        n, t = 0, time.time()
+        if self.day()["pomo"] < goal:
+            t -= 86400
+        for _ in range(400):
+            lt = time.localtime(t)
+            if not (weekdays_only and lt.tm_wday >= 5):
+                if self.data.get(today_str(t), {}).get("pomo", 0) >= goal:
+                    n += 1
+                else:
+                    break
+            t -= 86400
+        return n
+
+    def week_days(self, t=None):
+        """t가 속한 주(월~일)의 [(epoch, 날짜, 기록)]."""
+        lt = time.localtime(t or time.time())
+        monday = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - lt.tm_wday, 12, 0, 0, 0, 0, -1))
+        out = []
+        for i in range(7):
+            day_t = monday + i * 86400
+            out.append((day_t, today_str(day_t), self.day(today_str(day_t))))
+        return out
+
+    def add(self, key, n=1):
+        self.day()[key] += n
+        self.dirty = True
+
+    def add_app(self, name, sec):
+        apps = self.day()["apps"]
+        apps[name] = apps.get(name, 0) + sec
+        self.dirty = True
+
+    def save(self, force=False):
+        if not (self.dirty or force):
+            return
+        cutoff = today_str(time.time() - 90 * 86400)          # 90일 지난 기록은 정리
+        self.data = {k: v for k, v in self.data.items() if k >= cutoff}
+        save_json(STATS_FILE, self.data)
+        self.dirty = False
+
+    def last_days(self, n=7):
+        out = []
+        for i in range(n - 1, -1, -1):
+            t = time.time() - i * 86400
+            out.append((t, self.day(today_str(t))))
+        return out
+
+    def summary(self, date=None):
+        d = self.day(date)
+        parts = [f"뽀모도로 {d['pomo']}개"]
+        if d["focus_min"]:
+            parts.append(f"집중 {fmt_minutes(d['focus_min'])}")
+        if d["todos_done"]:
+            parts.append(f"할 일 {d['todos_done']}개 완료")
+        if d["meeting_min"]:
+            parts.append(f"회의 {fmt_minutes(d['meeting_min'])}")
+        return "오늘 " + ", ".join(parts) + "!"
+
+
+# ---------------------------------------------------------------- 앱 사용 --
+_user32 = ctypes.windll.user32
+_k32 = ctypes.windll.kernel32
+_user32.GetForegroundWindow.restype = wt.HWND
+_user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+_user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+_k32.OpenProcess.restype = wt.HANDLE
+_k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+_k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+_k32.CloseHandle.argtypes = [wt.HANDLE]
+_pid_names = {}
+APP_NAMES = {"chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox", "whale": "Whale",
+             "code": "VS Code", "explorer": "파일 탐색기", "kakaotalk": "카카오톡",
+             "excel": "Excel", "winword": "Word", "powerpnt": "PowerPoint", "onenote": "OneNote",
+             "outlook": "Outlook", "olk": "Outlook", "notepad": "메모장", "slack": "Slack",
+             "teams": "Teams", "ms-teams": "Teams", "discord": "Discord", "claude": "Claude",
+             "windowsterminal": "터미널", "powershell": "PowerShell", "cmd": "명령 프롬프트",
+             "hwp": "한글", "acrobat": "Acrobat", "notion": "Notion", "zoom": "Zoom"}
+
+
+def process_name(pid):
+    if pid in _pid_names:
+        return _pid_names[pid]
+    name = None
+    h = _k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if h:
+        buf = ctypes.create_unicode_buffer(520)
+        size = wt.DWORD(520)
+        if _k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            base = os.path.splitext(os.path.basename(buf.value))[0]
+            name = APP_NAMES.get(base.lower(), base)
+        _k32.CloseHandle(h)
+    if len(_pid_names) > 500:
+        _pid_names.clear()
+    _pid_names[pid] = name
+    return name
+
+
+def foreground_app(own_pid):
+    """맨 앞 창의 (프로그램 이름, 창 제목). 우리 창이거나 알 수 없으면 (None, '')."""
+    hwnd = _user32.GetForegroundWindow()
+    if not hwnd:
+        return None, ""
+    pid = wt.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == own_pid:
+        return None, ""
+    buf = ctypes.create_unicode_buffer(300)
+    _user32.GetWindowTextW(hwnd, buf, 300)
+    return process_name(pid.value), buf.value
+
+
+# ---------------------------------------------------------------- 회의 감지 --
+CONSENT = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore"
+
+
+def _in_use(key):
+    try:
+        start, _ = winreg.QueryValueEx(key, "LastUsedTimeStart")
+        stop, _ = winreg.QueryValueEx(key, "LastUsedTimeStop")
+        return start > 0 and stop == 0
+    except OSError:
+        return False
+
+
+def _friendly(sub):
+    """레지스트리 이름 -> 앱 이름. 'C:#Program Files#Zoom#bin#Zoom.exe' -> 'Zoom',
+    'MSTeams_8wekyb3d8bbwe' -> 'Teams'."""
+    if "#" in sub:
+        base = os.path.splitext(sub.split("#")[-1])[0]
+    else:
+        base = sub.split("_")[0].split(".")[-1]
+    return APP_NAMES.get(base.lower(), {"msteams": "Teams"}.get(base.lower(), base))
+
+
+def devices_in_use(ignore=()):
+    """지금 카메라·마이크를 쓰는 앱 [(장치, 앱 이름)]. ignore 에 든 앱은 뺌."""
+    ignore = {x.lower() for x in ignore}
+    out = []
+    for dev, name in (("webcam", "카메라"), ("microphone", "마이크")):
+        try:
+            root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{CONSENT}\{dev}")
+        except OSError:
+            continue
+        with root:
+            subs = []
+            i = 0
+            while True:
+                try:
+                    subs.append(winreg.EnumKey(root, i))
+                except OSError:
+                    break
+                i += 1
+            for sub in subs:
+                try:
+                    with winreg.OpenKey(root, sub) as k:
+                        if sub == "NonPackaged":
+                            j = 0
+                            while True:
+                                try:
+                                    s2 = winreg.EnumKey(k, j)
+                                except OSError:
+                                    break
+                                j += 1
+                                with winreg.OpenKey(k, s2) as k2:
+                                    app = _friendly(s2)
+                                    if _in_use(k2) and app.lower() not in ignore \
+                                            and "desktoppets" not in s2.lower():
+                                        out.append((name, app))
+                        elif _in_use(k):
+                            app = _friendly(sub)
+                            if app.lower() not in ignore:
+                                out.append((name, app))
+                except OSError:
+                    continue
+    return out
+
+
+# ---------------------------------------------------------------- 배경음 ----
+SOUNDS = [("off", "끄기"), ("rain", "빗소리"), ("white", "백색소음"), ("brown", "갈색소음 (낮고 부드러움)")]
+
+
+def sound_file(kind, rate=22050, seconds=12):
+    """집중 배경음 WAV (처음 한 번만 만들어 저장). 끊김 없이 반복되게 끝과 처음을 겹쳐 이음."""
+    path = os.path.join(SOUNDS_DIR, f"{kind}.wav")
+    if os.path.exists(path):
+        return path
+    rnd = random.Random(7)
+    n, fade = rate * seconds, rate // 2
+    buf = [0.0] * (n + fade)
+    if kind == "white":
+        for i in range(len(buf)):
+            buf[i] = rnd.uniform(-1, 1) * 0.35
+    elif kind == "brown":
+        y = 0.0
+        for i in range(len(buf)):
+            y = y * 0.996 + rnd.uniform(-1, 1) * 0.06
+            buf[i] = y
+    else:                                    # rain: 부드러운 쏴아 + 가끔 톡톡 빗방울
+        low = hi_prev = drop = 0.0
+        for i in range(len(buf)):
+            w = rnd.uniform(-1, 1)
+            low = low * 0.92 + w * 0.08
+            hi = w - hi_prev
+            hi_prev = w
+            if rnd.random() < 0.0012:
+                drop += rnd.uniform(0.3, 1.0)
+            drop *= 0.992
+            buf[i] = low * 1.6 + hi * 0.05 + drop * rnd.uniform(-1, 1) * 0.6
+    peak = max(abs(x) for x in buf) or 1
+    vol = 0.22 / peak
+    for i in range(fade):                    # 루프 이음새: 끝 부분을 처음에 겹침
+        k = i / fade
+        buf[i] = buf[i] * k + buf[n + i] * (1 - k)
+    pcm = array.array("h", (int(max(-1, min(1, x * vol)) * 32767) for x in buf[:n]))
+    os.makedirs(SOUNDS_DIR, exist_ok=True)
+    with wave.open(path, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes(pcm.tobytes())
+    return path
+
+
+# ---------------------------------------------------------------- 메모·일지 --
+TAG = re.compile(r"(?<![\w#])#([0-9A-Za-z가-힣_]{1,20})")
+
+
+class MemoStore:
+    """[{text, created, pinned?}] 빠른 메모. 글 안의 #낱말 은 태그."""
+    MAX_LEN = 2000
+
+    def __init__(self):
+        data = load_json(MEMOS_FILE, [])
+        self.items = [d for d in data if isinstance(d, dict) and isinstance(d.get("text"), str)] \
+            if isinstance(data, list) else []
+
+    def save(self):
+        save_json(MEMOS_FILE, self.items)
+
+    def add(self, text):
+        self.items.insert(0, {"text": text.strip()[:self.MAX_LEN], "created": time.time()})
+        self.save()
+
+    def index(self, memo):
+        """메모의 지금 위치 (지워졌으면 -1). 내용이 같은 메모와 헷갈리지 않게 같은 객체인지로 찾음."""
+        return next((i for i, m in enumerate(self.items) if m is memo), -1)
+
+    def update(self, memo, text):
+        """내용만 바꿈 (적은 시각·순서는 그대로). 이미 지워진 메모면 False."""
+        if self.index(memo) < 0:
+            return False
+        memo["text"] = text.strip()[:self.MAX_LEN]
+        self.save()
+        return True
+
+    def search(self, query):
+        """[(위치, 메모)] 띄어쓰기로 나눈 낱말이 모두 들어 있는 메모 (대소문자 무시, 빈 검색어면 전부).
+        고정한 메모가 먼저 (위치는 원래 목록의 위치)."""
+        words = query.casefold().split()
+        hits = [(i, m) for i, m in enumerate(self.items)
+                if all(w in m["text"].casefold() for w in words)]
+        return [h for h in hits if h[1].get("pinned")] + [h for h in hits if not h[1].get("pinned")]
+
+    def toggle_pin(self, memo):
+        """고정 <-> 풀기. 바뀐 뒤 고정 상태 (지워진 메모면 None)."""
+        if self.index(memo) < 0:
+            return None
+        memo["pinned"] = not memo.get("pinned")
+        if not memo["pinned"]:
+            memo.pop("pinned")
+        self.save()
+        return bool(memo.get("pinned"))
+
+    def tags(self, limit=12):
+        """[(태그, 개수)] 많이 쓴 것부터."""
+        count = {}
+        for m in self.items:
+            for t in set(TAG.findall(m["text"])):
+                count[t] = count.get(t, 0) + 1
+        return sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+
+    def to_markdown(self, memos):
+        out = [f"# 메모 ({time.strftime('%Y-%m-%d %H:%M')} 내보냄, {len(memos)}개)", ""]
+        for m in memos:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(m.get("created", 0)))
+            out += [f"## {when}" + ("  📌" if m.get("pinned") else ""), "", m["text"].rstrip(), ""]
+        return "\n".join(out)
+
+    def delete(self, i):
+        if 0 <= i < len(self.items):
+            del self.items[i]
+            self.save()
+
+    def clear(self):
+        self.items = []
+        self.save()
+
+
+class Journal:
+    """{날짜: {plan: [..], review: str, mood: str}} 아침 계획과 저녁 회고."""
+
+    def __init__(self):
+        data = load_json(JOURNAL_FILE, {})
+        self.data = data if isinstance(data, dict) else {}
+
+    def day(self, date=None):
+        return self.data.setdefault(date or today_str(), {})
+
+    def save(self):
+        save_json(JOURNAL_FILE, self.data)
+
+
+# ---------------------------------------------------------------- 리포트 ----
+def _esc(s):
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def week_chart(days):
+    """하루별 집중·자리 시간 막대 그래프 (SVG, 파일 하나로 열리게 그림을 직접 그림)."""
+    W, H, top, bottom, left = 760, 220, 24, 34, 44
+    vals = [(d["focus_min"], d["active_min"]) for _, _, d in days]
+    peak = max([a for f, a in vals] + [f for f, a in vals] + [60])
+    step = 60 if peak <= 360 else 120
+    peak = (int(peak) // step + 1) * step
+    ch = H - top - bottom
+    slot = (W - left - 10) / len(days)
+    out = [f"<svg viewBox='0 0 {W} {H}' width='100%' role='img' aria-label='하루별 집중 시간'>"]
+    for v in range(0, int(peak) + 1, step):
+        y = top + ch - ch * v / peak
+        out.append(f"<line x1={left} x2={W - 10} y1={y:.0f} y2={y:.0f} stroke='#eee'/>"
+                   f"<text x={left - 6} y={y + 4:.0f} text-anchor=end font-size=11 fill='#999'>{v // 60}h</text>")
+    for i, ((day_t, _, d), (focus, active)) in enumerate(zip(days, vals)):
+        x = left + slot * i + slot * 0.18
+        bw = slot * 0.64
+        for v, color, w_ in ((active, "#d9e6f3", bw), (focus, "#e0533f", bw * 0.55)):
+            hgt = ch * v / peak
+            xx = x + (bw - w_) / 2
+            out.append(f"<rect x={xx:.0f} y={top + ch - hgt:.0f} width={w_:.0f} height={hgt:.0f} rx=3 fill='{color}'>"
+                       f"<title>{'집중' if color == '#e0533f' else '자리'} {fmt_minutes(v)}</title></rect>")
+        if focus:
+            out.append(f"<text x={x + bw / 2:.0f} y={top + ch - ch * focus / peak - 5:.0f} text-anchor=middle "
+                       f"font-size=11 fill='#b03a2e'>{fmt_minutes(focus)}</text>")
+        lt = time.localtime(day_t)
+        out.append(f"<text x={x + bw / 2:.0f} y={H - 12} text-anchor=middle font-size=12 fill='#555'>"
+                   f"{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})</text>")
+    out.append(f"<rect x={W - 210} y=4 width=10 height=10 fill='#e0533f' rx=2/>"
+               f"<text x={W - 196} y=13 font-size=11 fill='#555'>집중</text>"
+               f"<rect x={W - 150} y=4 width=10 height=10 fill='#d9e6f3' rx=2/>"
+               f"<text x={W - 136} y=13 font-size=11 fill='#555'>자리에 있던 시간</text></svg>")
+    return "".join(out)
+
+
+def week_health(days, goals):
+    """물·스트레칭: 하루별 몇 번 / 목표."""
+    wg, sg = goals
+    cells = []
+    for day_t, _, d in days:
+        lt = time.localtime(day_t)
+        w_ok = "ok" if wg and d["water"] >= wg else ""
+        s_ok = "ok" if sg and d["stretch"] >= sg else ""
+        cells.append(f"<td>{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})</td>"
+                     f"<td class='{w_ok}'>{d['water']}/{wg}</td><td class='{s_ok}'>{d['stretch']}/{sg}</td>")
+    return ("<table><tr><th>날짜</th><th>물 (잔/목표)</th><th>스트레칭 (번/목표)</th></tr>"
+            + "".join(f"<tr>{c}</tr>" for c in cells) + "</table>")
+
+
+def week_habits(days, habits):
+    """습관 × 요일 체크표."""
+    items = getattr(habits, "items", None) or []
+    if not items:
+        return "<p class=muted>등록한 습관이 없어요</p>"
+    head = "".join(f"<th>{time.localtime(t).tm_mon}/{time.localtime(t).tm_mday}</th>" for t, _, _ in days)
+    rows = []
+    for h in items:
+        done = set(h.get("days", []))
+        n = sum(1 for _, date, _ in days if date in done)
+        rows.append(f"<tr><td class=left>{_esc(h['name'])}</td>"
+                    + "".join(f"<td class='{'ok' if date in done else ''}'>{'✔' if date in done else '·'}</td>"
+                              for _, date, _ in days)
+                    + f"<td>{n}/{len(days)}</td></tr>")
+    return f"<table><tr><th class=left>습관</th>{head}<th>합계</th></tr>{''.join(rows)}</table>"
+
+
+def weekly_report(stats, journal, goal, weekdays_only, t=None, habits=None, health_goals=(8, 5)):
+    """이번 주(월~일) 리포트를 HTML로 저장하고 경로를 돌려줌."""
+    days = stats.week_days(t)
+    tot = {k: sum(d[k] for _, _, d in days) for k in Stats.KEYS}
+    apps, tasks = {}, {}
+    for _, _, d in days:
+        for k, v in d["apps"].items():
+            apps[k] = apps.get(k, 0) + v
+        for k, v in d["tasks"].items():
+            tasks[k] = tasks.get(k, 0) + v
+    met = sum(1 for _, _, d in days if goal and d["pomo"] >= goal)
+    start, end = days[0][1], days[-1][1]
+
+    def bars(items, unit_sec=True):
+        if not items:
+            return "<p class=muted>기록이 없어요</p>"
+        top = max(items.values()) or 1
+        rows = []
+        for k, v in sorted(items.items(), key=lambda kv: -kv[1])[:8]:
+            rows.append(f"<div class=row><span class=name>{_esc(k)}</span>"
+                        f"<span class=bar style='width:{max(2, 260 * v / top):.0f}px'></span>"
+                        f"<span class=val>{fmt_minutes(v / 60 if unit_sec else v)}</span></div>")
+        return "\n".join(rows)
+
+    trs = []
+    hm = lambda t: time.strftime("%H:%M", time.localtime(t)) if t else ""
+    meetings = []
+    for day_t, date, d in days:
+        lt = time.localtime(day_t)
+        goal_mark = " ✔" if goal and d["pomo"] >= goal else ""
+        j = journal.data.get(date, {})
+        for m in j.get("meetings", []):
+            fu = " / 후속: " + ", ".join(_esc(x) for x in m.get("followups", [])) if m.get("followups") else ""
+            meetings.append(f"<li><b>{date[5:]} {hm(m.get('start'))}</b> {_esc(m.get('title', '회의'))} "
+                            f"({fmt_minutes(m.get('minutes', 0))}){fu}</li>")
+        trs.append(
+            f"<tr><td>{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})</td>"
+            f"<td>{hm(d.get('start'))}</td><td>{hm(d.get('end'))}</td>"
+            f"<td>{fmt_minutes(Stats.work_minutes(d)) if d.get('start') else ''}</td>"
+            f"<td>{d['pomo']}{goal_mark}</td>"
+            f"<td>{fmt_minutes(d['focus_min'])}</td><td>{fmt_minutes(d['active_min'])}</td>"
+            f"<td>{fmt_minutes(d['meeting_min'])}</td><td>{d['todos_done']}</td><td>{d['distract']}</td>"
+            f"<td class=left>{_esc(j.get('mood', ''))} {_esc(j.get('review', ''))}</td></tr>")
+    plans = []
+    for _, date, _ in days:
+        j = journal.data.get(date, {})
+        if j.get("plan"):
+            plans.append(f"<li><b>{date[5:]}</b> " + " · ".join(_esc(x) for x in j["plan"]) + "</li>")
+    html = f"""<!doctype html><html lang=ko><head><meta charset=utf-8>
+<title>주간 리포트 {start} ~ {end}</title><style>
+body{{font-family:'Malgun Gothic',sans-serif;background:#faf7f2;color:#333;margin:32px;max-width:900px}}
+h1{{font-size:22px}} h2{{font-size:16px;margin-top:28px}}
+.cards{{display:flex;gap:12px;flex-wrap:wrap}}
+.card{{background:#fff;border-radius:12px;padding:14px 18px;box-shadow:0 1px 3px #0001;min-width:120px}}
+.card b{{display:block;font-size:22px;color:#e0533f}}
+table{{border-collapse:collapse;width:100%;background:#fff;border-radius:12px;overflow:hidden}}
+td,th{{padding:8px 10px;border-bottom:1px solid #eee;text-align:center;font-size:13px}}
+th{{background:#f3ede4}} .left{{text-align:left}}
+.row{{display:flex;align-items:center;gap:10px;margin:4px 0;font-size:13px}}
+.name{{width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}
+.bar{{height:12px;background:#7aa7d8;border-radius:6px;display:inline-block}}
+.val{{color:#666}} .muted{{color:#999}}
+td.ok{{background:#e6f4ea;color:#1e7a3c;font-weight:bold}}
+.chart{{background:#fff;border-radius:12px;padding:10px 14px;box-shadow:0 1px 3px #0001}}</style></head><body>
+<h1>주간 리포트 · {start} ~ {end}</h1>
+<div class=cards>
+<div class=card>근무<b>{fmt_minutes(stats.week_work_minutes(t))}</b></div>
+<div class=card>뽀모도로<b>{tot['pomo']}개</b></div>
+<div class=card>집중<b>{fmt_minutes(tot['focus_min'])}</b></div>
+<div class=card>자리에 있던 시간<b>{fmt_minutes(tot['active_min'])}</b></div>
+<div class=card>회의<b>{fmt_minutes(tot['meeting_min'])}</b></div>
+<div class=card>완료한 할 일<b>{tot['todos_done']}개</b></div>
+<div class=card>목표 달성<b>{met}일</b>{'(목표 ' + str(goal) + '개)' if goal else ''}</div>
+<div class=card>연속 달성<b>{stats.streak(goal, weekdays_only)}일</b></div>
+<div class=card>물<b>{tot['water']}잔</b></div>
+<div class=card>스트레칭<b>{tot['stretch']}번</b></div>
+</div>
+<h2>하루별 집중 시간</h2><div class=chart>{week_chart(days)}</div>
+<h2>하루별</h2><table><tr><th>날짜</th><th>출근</th><th>퇴근</th><th>근무</th><th>뽀모도로</th>
+<th>집중</th><th>자리</th><th>회의</th><th>할 일</th><th>딴짓</th><th class=left>회고</th></tr>{''.join(trs)}</table>
+<h2>물 · 스트레칭</h2>{week_health(days, health_goals)}
+<h2>습관</h2>{week_habits(days, habits)}
+<h2>회의</h2>{'<ul>' + ''.join(meetings) + '</ul>' if meetings else '<p class=muted>기록이 없어요</p>'}
+<h2>할 일별 집중 시간</h2>{bars(tasks)}
+<h2>많이 쓴 프로그램</h2>{bars(apps)}
+<h2>아침 계획</h2>{'<ul>' + ''.join(plans) + '</ul>' if plans else '<p class=muted>기록이 없어요</p>'}
+<p class=muted>데스크톱 펫이 만든 리포트 · 이 PC에만 저장됨</p></body></html>"""
+    os.makedirs(REPORTS_DIR, exist_ok=True)
+    path = os.path.join(REPORTS_DIR, f"주간리포트_{start}.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html)
+    return path
+
+
+def export_csv(stats):
+    os.makedirs(REPORTS_DIR, exist_ok=True)
+    path = os.path.join(REPORTS_DIR, f"통계_{today_str()}.csv")
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["날짜", "출근", "퇴근", "근무(분)", "뽀모도로", "집중(분)", "자리(분)", "회의(분)",
+                    "할 일 완료", "딴짓 경고", "전투"])
+        hm = lambda t: time.strftime("%H:%M", time.localtime(t)) if t else ""
+        for date in sorted(stats.data):
+            d = stats.day(date)
+            w.writerow([date, hm(d.get("start")), hm(d.get("end")), round(Stats.work_minutes(d)),
+                        d["pomo"], d["focus_min"], d["active_min"], d["meeting_min"],
+                        d["todos_done"], d["distract"], d["battles"]])
+    return path
+
+
+# ---------------------------------------------------------------- 단축키 ---
+MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, WM_HOTKEY, WM_QUIT = 0x1, 0x2, 0x4000, 0x312, 0x12
+HOTKEYS = [("P", "뽀모도로 시작 / 일시정지"), ("R", "할 일 알림 추가"), ("H", "친구들 숨기기 / 보이기"),
+           ("L", "할 일 목록"), ("S", "집중 통계"), ("M", "빠른 메모"), ("W", "출근 세트 열기"),
+           ("Space", "빠른 실행"), ("V", "클립보드 기록"), ("T", "오늘 일정 (타임박싱)")]
+HOTKEY_VK = {"Space": 0x20}
+
+
+class Hotkeys(threading.Thread):
+    """Ctrl+Alt+글자 단축키. 눌리면 post(글자)를 부름 (tk 스레드로 넘기는 건 호출한 쪽 몫)."""
+
+    def __init__(self, post):
+        super().__init__(daemon=True)
+        self.post = post
+        self.tid = None
+        self.failed = []                  # 다른 프로그램이 이미 쓰고 있어 등록 못 한 글자
+        self.ready = threading.Event()
+
+    def run(self):
+        self.tid = _k32.GetCurrentThreadId()
+        ok = []
+        for i, (key, _) in enumerate(HOTKEYS, start=1):
+            vk = HOTKEY_VK.get(key, ord(key[0]))
+            if _user32.RegisterHotKey(None, i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, vk):
+                ok.append(i)
+            else:
+                self.failed.append(key)
+        self.ready.set()
+        msg = wt.MSG()
+        while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_HOTKEY and 1 <= msg.wParam <= len(HOTKEYS):
+                self.post(HOTKEYS[msg.wParam - 1][0])
+        for i in ok:
+            _user32.UnregisterHotKey(None, i)
+
+    def stop(self):
+        if self.tid:
+            _user32.PostThreadMessageW(self.tid, WM_QUIT, 0, 0)
+
+
+# ---------------------------------------------------------------- 할 일 ----
+def parse_due(text, now=None):
+    """마감일: '오늘', '내일', '모레', '3일 후', '금요일', '다음주 월요일', '11/30', '12월 3일',
+    '2026-12-03' -> 'YYYY-MM-DD'. 알아볼 수 없으면 None."""
+    import datetime as dt
+    s = re.sub(r"\s+", "", text or "")
+    if not s:
+        return None
+    base = dt.date.fromtimestamp(time.time() if now is None else now)
+    rel = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
+    if s in rel:
+        return (base + dt.timedelta(days=rel[s])).isoformat()
+    m = re.fullmatch(r"(\d+)일(?:후|뒤)", s)
+    if m:
+        return (base + dt.timedelta(days=int(m.group(1)))).isoformat()
+    m = re.fullmatch(r"(다음주|담주|이번주)?([월화수목금토일])(?:요일)?", s)
+    if m:
+        wd = DAY_NAMES.index(m.group(2))
+        if m.group(1) in ("다음주", "담주"):
+            d = base + dt.timedelta(days=7 - base.weekday() + wd)
+        else:
+            d = base + dt.timedelta(days=(wd - base.weekday()) % 7)
+        return d.isoformat()
+    m = re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})", s) or \
+        re.fullmatch(r"()(\d{1,2})(?:[/.]|월)(\d{1,2})일?", s)
+    if m:
+        y = int(m.group(1)) if m.group(1) else base.year
+        try:
+            d = dt.date(y, int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+        if not m.group(1) and d < base - dt.timedelta(days=30):   # 한참 지난 날짜면 내년
+            d = d.replace(year=y + 1)
+        return d.isoformat()
+    return None
+
+
+def due_label(due, today=None):
+    """('D-2' / '오늘 마감' / '2일 지남', 색)"""
+    import datetime as dt
+    if not due:
+        return "", ""
+    today = dt.date.fromisoformat(today or today_str())
+    diff = (dt.date.fromisoformat(due) - today).days
+    if diff < 0:
+        return f"{-diff}일 지남", "#c62828"
+    if diff == 0:
+        return "오늘 마감", "#e65100"
+    if diff == 1:
+        return "내일 마감", "#ef6c00"
+    return f"D-{diff}", "#6d5ba8"
+
+
+class TodoList:
+    """[{id, text, done, created, done_at, pomos, secs, due, star, warned}] — 완료한 일은 다음 날 정리.
+    secs: 그 일로 뽀모도로 집중한 시간(초), due: 마감일, star: 중요도 0~3, warned: 마감 알림 보낸 표시."""
+    FIELDS = ("text", "done", "created", "done_at", "pomos", "secs", "due", "star", "warned")
+
+    def __init__(self):
+        data = load_json(TODOS_FILE, [])
+        self.items = []
+        for d in data if isinstance(data, list) else []:
+            if isinstance(d, dict) and isinstance(d.get("text"), str) and d["text"].strip():
+                self.items.append({"id": len(self.items) + 1, "text": d["text"][:120],
+                                   "done": bool(d.get("done")), "created": d.get("created", today_str()),
+                                   "done_at": d.get("done_at"), "pomos": int(d.get("pomos", 0)),
+                                   "secs": int(d.get("secs", 0)), "due": d.get("due"),
+                                   "star": max(0, min(3, int(d.get("star", 0)))),
+                                   "warned": str(d.get("warned", ""))})
+        self.rollover()
+
+    @staticmethod
+    def sort_key(it, today=None):
+        """급하고 중요한 순서: 안 끝난 일 > 마감 지난 일 > 마감 가까운 일 > 중요도 > 먼저 적은 일."""
+        today = today or today_str()
+        due = it.get("due")
+        return (it["done"], 0 if due and due < today else 1, due or "9999-99-99",
+                -it.get("star", 0), it["id"])
+
+    def sorted_items(self):
+        today = today_str()
+        return sorted(self.items, key=lambda i: self.sort_key(i, today))
+
+    def pending_sorted(self):
+        return [i for i in self.sorted_items() if not i["done"]]
+
+    def rollover(self):
+        today = today_str()
+        before = len(self.items)
+        self.items = [i for i in self.items
+                      if not (i["done"] and i["done_at"] and today_str(i["done_at"]) < today)]
+        if len(self.items) != before:
+            self.save()
+
+    def save(self):
+        save_json(TODOS_FILE, [{k: i.get(k) for k in self.FIELDS} for i in self.items])
+
+    def get(self, tid):
+        return next((i for i in self.items if i["id"] == tid), None)
+
+    def add(self, text):
+        item = {"id": max((i["id"] for i in self.items), default=0) + 1, "text": text.strip()[:120],
+                "done": False, "created": today_str(), "done_at": None, "pomos": 0, "secs": 0,
+                "due": None, "star": 0, "warned": ""}
+        self.items.append(item)
+        self.save()
+        return item
+
+    def delete(self, tid):
+        self.items = [i for i in self.items if i["id"] != tid]
+        self.save()
+
+    def set_done(self, tid, done):
+        i = self.get(tid)
+        if i:
+            i["done"], i["done_at"] = done, (time.time() if done else None)
+            self.save()
+        return i
+
+    def pending(self):
+        return [i for i in self.items if not i["done"]]
+
+
+# ---------------------------------------------------------------- 창 공통 ---
+def center_on_primary(win, top_third=True):
+    win.update_idletasks()
+    sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+    x = (sw - win.winfo_width()) // 2
+    y = (sh - win.winfo_height()) // (3 if top_third else 2)
+    win.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+
+class Window:
+    """앱당 하나만 뜨는 보조 창의 공통 처리.
+    설정의 '창 크기'(win_w_pct, win_h_pct)만큼 키우거나 줄여서 엶 (auto_size=False 인 창은 스스로 정함)."""
+    title = ""
+    topmost = False
+    auto_size = True
+    centered = True                 # 주 모니터 가운데 위쪽에 (스스로 자리를 정하는 창은 False)
+
+    def __init__(self, app):
+        self.app = app
+        self.win = tk.Toplevel(app.root)
+        self.win.title(self.title)
+        if self.topmost:
+            self.win.attributes("-topmost", True)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.bind("<Escape>", lambda e: self.close())
+        self.build()
+        if self.auto_size:
+            self.apply_size()
+        if self.centered:
+            center_on_primary(self.win)
+        self.win.focus_force()
+
+    def apply_size(self):
+        """설정한 비율로 창 크기를 바꿈 (100% 면 그대로). 화면보다 커지지 않게."""
+        s = getattr(self.app, "settings", None) or {}
+        pw, ph = s.get("win_w_pct", 100), s.get("win_h_pct", 100)
+        if (pw, ph) == (100, 100):
+            return
+        self.win.update_idletasks()
+        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        w = min(sw - 40, max(200, int(self.win.winfo_reqwidth() * pw / 100)))
+        h = min(sh - 80, max(150, int(self.win.winfo_reqheight() * ph / 100)))
+        self.win.resizable(True, True)
+        self.win.minsize(min(w, self.win.winfo_reqwidth()), min(h, self.win.winfo_reqheight()))
+        self.win.geometry(f"{w}x{h}")
+
+    def build(self):
+        pass
+
+    def alive(self):
+        try:
+            return bool(self.win.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def show(self):
+        self.win.deiconify()
+        self.win.lift()
+        self.win.focus_force()
+
+    def close(self):
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+
+class NoticeWindow(Window):
+    """저작권·비상업적 이용 안내 (NOTICE.md)."""
+    title = "저작권 안내"
+
+    def build(self):
+        w = self.win
+        w.minsize(420, 300)
+        bar = tk.Frame(w, padx=12, pady=10)
+        bar.pack(side="bottom", fill="x")
+        tk.Button(bar, text="닫기", font=FONT, width=7, command=self.close).pack(side="right")
+        box = tk.Frame(w, padx=12)
+        box.pack(fill="both", expand=True, pady=(12, 0))
+        sb = tk.Scrollbar(box, orient="vertical")
+        sb.pack(side="right", fill="y")
+        t = self.text = tk.Text(box, font=FONT, width=62, height=22, wrap="word", padx=10, pady=8, spacing3=3,
+                                yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True)
+        sb.config(command=t.yview)
+        t.tag_configure("head", font=BOLD, spacing1=8)
+        for line in self.app.notice_text().splitlines():
+            head = line.startswith("#")
+            t.insert("end", re.sub(r"^#+\s*|\*\*", "", line) + "\n", "head" if head else "")
+        t.config(state="disabled")
+
+
+# ---------------------------------------------------------------- 할 일 창 --
+class TodoWindow(Window):
+    title = "할 일 목록"
+
+    def build(self):
+        w = self.win
+        w.minsize(380, 300)
+        top = tk.Frame(w, padx=12, pady=10)
+        top.pack(fill="x")
+        self.entry = tk.Entry(top, font=FONT)
+        self.entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self.entry.bind("<Return>", lambda e: self.add())
+        tk.Button(top, text="추가", font=FONT, width=6, command=self.add).pack(side="left", padx=(6, 0))
+        tk.Label(w, text="▶ 그 일로 뽀모도로 집중 · ☆ 중요도 · 마감 = 마감일 (급하고 중요한 순서로 정렬)",
+                 font=SMALL, fg="#777777").pack(anchor="w", padx=12)
+        box = tk.Frame(w, padx=12, pady=6)
+        box.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(box, highlightthickness=0, height=260)
+        sb = tk.Scrollbar(box, orient="vertical", command=self.canvas.yview)
+        self.rows = tk.Frame(self.canvas)
+        self.rows.bind("<Configure>", lambda e: self.canvas.configure(
+            scrollregion=self.canvas.bbox("all")))
+        self.row_win = self.canvas.create_window((0, 0), window=self.rows, anchor="nw")
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.row_win,
+                                                                            width=e.width))
+        self.canvas.configure(yscrollcommand=sb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.canvas.bind_all("<MouseWheel>", self.on_wheel, add="+")
+        self.footer = tk.Label(w, font=SMALL, fg="#555555", padx=12, pady=8, anchor="w")
+        self.footer.pack(fill="x")
+        self.refresh()
+        self.entry.focus_set()
+
+    def on_wheel(self, e):
+        if self.alive() and str(e.widget).startswith(str(self.win)):
+            self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+
+    def add(self):
+        text = self.entry.get().strip()
+        if text:
+            self.app.todo_add(text)
+            self.entry.delete(0, "end")
+
+    def refresh(self):
+        if not self.alive():
+            return
+        for child in self.rows.winfo_children():
+            child.destroy()
+        items = self.app.todos.sorted_items()
+        if not items:
+            tk.Label(self.rows, text="아직 할 일이 없어요. 위에 적고 Enter!", font=FONT,
+                     fg="#888888").pack(anchor="w", pady=10)
+        focus_id = self.app.pomo_task if self.app.pomo_phase == "focus" else None
+        for it in items:
+            row = tk.Frame(self.rows, pady=1)
+            row.pack(fill="x")
+            var = tk.BooleanVar(value=it["done"])
+            extra = []
+            if it["pomos"]:
+                extra.append(f"뽀모 {it['pomos']}")
+            if it.get("secs", 0) >= 60:
+                extra.append(fmt_minutes(it["secs"] / 60))
+            label = it["text"] + (f"   ({' · '.join(extra)})" if extra else "")
+            if it["id"] == focus_id:
+                label = "[집중 중] " + label
+            cb = tk.Checkbutton(row, text=label, variable=var, font=FONT, anchor="w",
+                                justify="left", wraplength=260,
+                                fg="#999999" if it["done"] else ("#c0392b" if it["id"] == focus_id
+                                                                 else "#222222"),
+                                command=lambda i=it["id"], v=var: self.app.todo_set_done(i, v.get()))
+            if it["done"]:
+                cb.configure(font=("Malgun Gothic", 10, "overstrike"))
+            cb.pack(side="left", fill="x", expand=True)
+            tk.Button(row, text="✕", font=SMALL, width=2, relief="flat", fg="#999999",
+                      command=lambda i=it["id"]: self.app.todo_delete(i)).pack(side="right")
+            if not it["done"]:
+                tk.Button(row, text="▶", font=SMALL, width=2, relief="flat", fg="#e0533f",
+                          command=lambda i=it["id"]: self.app.todo_focus(i)).pack(side="right")
+                label, color = due_label(it.get("due"))
+                tk.Button(row, text=label or "마감", font=SMALL, relief="flat", fg=color or "#999999",
+                          command=lambda i=it["id"]: self.ask_due(i)).pack(side="right")
+                star = it.get("star", 0)
+                tk.Button(row, text="★" * star if star else "☆", font=SMALL, relief="flat",
+                          fg="#f2a900" if star else "#bbbbbb",
+                          command=lambda i=it["id"]: self.app.todo_star(i)).pack(side="right")
+        left = len(self.app.todos.pending())
+        done = len(self.app.todos.items) - left
+        self.footer.config(text=f"남은 일 {left}개 · 오늘 완료 {done}개 · 완료한 일은 내일 정리돼요")
+
+    def ask_due(self, tid):
+        from tkinter import simpledialog
+        it = self.app.todos.get(tid)
+        text = simpledialog.askstring(
+            "마감일", "마감일을 적어 주세요 (비우면 마감 없음)\n예: 오늘, 내일, 금요일, 다음주 월요일, 3일 후, 12/5",
+            initialvalue=it.get("due") or "", parent=self.win)
+        if text is None:
+            return
+        if text.strip() and not parse_due(text) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text.strip()):
+            from tkinter import messagebox
+            messagebox.showinfo("마감일", f"'{text}'를 날짜로 알아볼 수 없어요.", parent=self.win)
+            return
+        self.app.todo_set_due(tid, text)
+
+
+# ---------------------------------------------------------------- 통계 창 --
+class StatsWindow(Window):
+    title = "집중 통계"
+
+    def build(self):
+        w = self.win
+        w.resizable(False, False)
+        body = tk.Frame(w, padx=16, pady=12)
+        body.pack()
+        self.today = tk.Label(body, font=BOLD, justify="left", anchor="w")
+        self.today.pack(fill="x")
+        tk.Label(body, text="최근 7일", font=SMALL, fg="#777777").pack(anchor="w", pady=(10, 0))
+        self.chart = tk.Canvas(body, width=560, height=220, bg="white",
+                               highlightthickness=1, highlightbackground="#dddddd")
+        self.chart.pack()
+        legend = tk.Frame(body)
+        legend.pack(anchor="w", pady=(4, 0))
+        for color, text in (("#e0533f", "집중 시간"), ("#d6dde8", "자리에 있던 시간")):
+            tk.Canvas(legend, width=12, height=12, bg=color, highlightthickness=0).pack(side="left")
+            tk.Label(legend, text=" " + text + "   ", font=SMALL).pack(side="left")
+        tk.Label(body, text="오늘 많이 쓴 프로그램 (맨 앞 창 기준)", font=SMALL,
+                 fg="#777777").pack(anchor="w", pady=(12, 0))
+        self.apps = tk.Canvas(body, width=560, height=150, bg="white",
+                              highlightthickness=1, highlightbackground="#dddddd")
+        self.apps.pack()
+        tk.Label(body, text="언제 집중이 잘 될까? (최근 4주, 요일 x 시간대별 평균 집중)", font=SMALL,
+                 fg="#777777").pack(anchor="w", pady=(12, 0))
+        self.heat = tk.Canvas(body, width=560, height=190, bg="white",
+                              highlightthickness=1, highlightbackground="#dddddd")
+        self.heat.pack()
+        buttons = tk.Frame(body)
+        buttons.pack(fill="x", pady=(10, 0))
+        for text, cmd in (("이번 주 리포트", self.app.open_weekly_report),
+                          ("CSV로 저장", self.app.export_csv), ("일지 보기", lambda: self.app.open_window("journal"))):
+            tk.Button(buttons, text=text, font=FONT, command=cmd).pack(side="left", padx=(0, 6))
+        tk.Button(buttons, text="닫기", font=FONT, width=8, command=self.close).pack(side="right")
+        self.refresh()
+
+    def refresh(self):
+        if not self.alive():
+            return
+        st = self.app.stats
+        d = st.day()
+        s = self.app.settings
+        goal = s["goal_pomos"]
+        goal_txt = (f"목표 {goal}개 중 {d['pomo']}개{' 달성!' if d['pomo'] >= goal else ''} · "
+                    f"연속 {st.streak(goal, s['workday_weekdays'])}일\n") if goal else ""
+        work = ""
+        if d.get("start"):
+            hm = lambda t: time.strftime("%H:%M", time.localtime(t))
+            work = (f"출근 {hm(d['start'])}" + (f" · 마지막 {hm(d['end'])}" if d.get("end") else "")
+                    + f" · 근무 {fmt_minutes(st.work_minutes(d))} · 이번 주 "
+                    f"{fmt_minutes(st.week_work_minutes())}\n")
+        self.today.config(text=(
+            goal_txt + work +
+            f"오늘: 뽀모도로 {d['pomo']}개 · 집중 {fmt_minutes(d['focus_min'])} · "
+            f"자리에 있던 시간 {fmt_minutes(d['active_min'])}\n"
+            f"회의 {fmt_minutes(d['meeting_min'])} · 할 일 완료 {d['todos_done']}개 · "
+            f"딴짓 경고 {d['distract']}번"))
+        self.draw_heat()
+        c = self.chart
+        c.delete("all")
+        days = st.last_days(7)
+        top = max([60] + [max(x["active_min"], x["focus_min"]) for _, x in days])
+        base, height, colw = 190, 160, 80
+        for i, (t, x) in enumerate(days):
+            cx = 40 + i * colw
+            ah = height * x["active_min"] / top
+            fh = height * x["focus_min"] / top
+            c.create_rectangle(cx, base - ah, cx + 44, base, fill="#d6dde8", outline="")
+            c.create_rectangle(cx + 10, base - fh, cx + 34, base, fill="#e0533f", outline="")
+            goal = self.app.settings["goal_pomos"]
+            if goal and x["pomo"] >= goal:                   # 목표 달성한 날은 금색 테두리
+                c.create_rectangle(cx - 2, base - max(ah, fh) - 2, cx + 46, base, outline="#f2b632",
+                                   width=2)
+            if x["pomo"]:
+                c.create_text(cx + 22, base - max(ah, fh) - 10, text=f"{x['pomo']}개",
+                              font=SMALL, fill="#c0392b")
+            lt = time.localtime(t)
+            label = "오늘" if i == len(days) - 1 else f"{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})"
+            c.create_text(cx + 22, base + 14, text=label, font=SMALL, fill="#555555")
+        c.create_line(30, base, 550, base, fill="#bbbbbb")
+        c.create_text(8, base - height, text=fmt_minutes(top), font=SMALL, anchor="w", fill="#999999")
+        a = self.apps
+        a.delete("all")
+        apps = sorted(d["apps"].items(), key=lambda kv: -kv[1])[:6]
+        if not apps:
+            a.create_text(280, 75, text="아직 기록이 없어요", font=FONT, fill="#999999")
+        longest = max((s for _, s in apps), default=1)
+        for i, (name, sec) in enumerate(apps):
+            y = 14 + i * 22
+            a.create_text(10, y, text=name[:18], font=SMALL, anchor="w", fill="#333333")
+            a.create_rectangle(150, y - 6, 150 + 300 * sec / longest, y + 6, fill="#7aa7d8", outline="")
+            a.create_text(550, y, text=fmt_minutes(sec / 60), font=SMALL, anchor="e", fill="#555555")
+
+
+def _draw_heat(self):
+    """요일 x 시간(7~22시) 집중 히트맵 + 가장 잘 되는 시간."""
+    c = self.heat
+    c.delete("all")
+    table, _ = self.app.stats.heat()
+    hours = list(range(7, 23))
+    top = max([1e-9] + [table[w][h] for w in range(7) for h in hours])
+    x0, y0, cw, ch = 40, 22, 31, 20
+    for i, h in enumerate(hours):
+        c.create_text(x0 + i * cw + cw / 2, 12, text=str(h), font=SMALL, fill="#777777")
+    for w in range(7):
+        c.create_text(20, y0 + w * ch + ch / 2, text=DAY_NAMES[w], font=SMALL, fill="#555555")
+        for i, h in enumerate(hours):
+            k = table[w][h] / top
+            r, g, b = int(255 - k * (255 - 224)), int(255 - k * (255 - 83)), int(255 - k * (255 - 63))
+            c.create_rectangle(x0 + i * cw + 1, y0 + w * ch + 1, x0 + (i + 1) * cw - 1, y0 + (w + 1) * ch - 1,
+                               fill=f"#{r:02x}{g:02x}{b:02x}", outline="#f0f0f0")
+    best = self.app.stats.best_slots(3)
+    text = ("가장 잘 되는 시간: " + ", ".join(f"{DAY_NAMES[w]} {h}~{h + 1}시" for w, h in best)) if best \
+        else "뽀모도로 기록이 쌓이면 집중이 잘 되는 시간을 알려 드려요"
+    c.create_text(x0, y0 + 7 * ch + 14, text=text, font=SMALL, anchor="w", fill="#c0392b" if best else "#999999")
+
+
+StatsWindow.draw_heat = _draw_heat
+
+
+# ---------------------------------------------------------------- 알림 창 --
+class ReminderForm(Window):
+    title = "할 일 알림 추가"
+    topmost = True
+
+    def build(self):
+        w = self.win
+        w.resizable(False, False)
+        self.when, self.text = tk.StringVar(), tk.StringVar()
+        self.repeat = tk.StringVar(value=REPEAT_CHOICES[0][1])
+        self.day_vars = [tk.BooleanVar() for _ in range(7)]
+        body = tk.Frame(w, padx=16, pady=14)
+        body.pack()
+        tk.Label(body, text="언제?", font=FONT).grid(row=0, column=0, sticky="w")
+        self.when_e = tk.Entry(body, textvariable=self.when, font=FONT, width=30)
+        self.when_e.grid(row=0, column=1, sticky="we", pady=2)
+        tk.Label(body, text="예: 15:30 · 오후 3시 · 3시 반 · 30분 후 · 내일 9시", font=SMALL,
+                 fg="#777777").grid(row=1, column=1, sticky="w")
+        tk.Label(body, text="할 일", font=FONT).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.text_e = tk.Entry(body, textvariable=self.text, font=FONT, width=30)
+        self.text_e.grid(row=2, column=1, sticky="we", pady=(8, 2))
+        tk.Label(body, text="반복", font=FONT).grid(row=3, column=0, sticky="w", pady=(8, 0))
+        opt = tk.OptionMenu(body, self.repeat, *[label for _, label in REPEAT_CHOICES],
+                            command=lambda _: self.update())
+        opt.config(font=FONT)
+        opt.grid(row=3, column=1, sticky="w", pady=(8, 0))
+        days = tk.Frame(body)
+        days.grid(row=4, column=1, sticky="w")
+        self.day_boxes = []
+        for i, name in enumerate(DAY_NAMES):
+            cb = tk.Checkbutton(days, text=name, variable=self.day_vars[i], font=SMALL,
+                                command=self.update)
+            cb.pack(side="left")
+            self.day_boxes.append(cb)
+        every = tk.Frame(body)                       # '몇 분마다' 반복
+        every.grid(row=4, column=1, sticky="w")
+        self.every = tk.StringVar(value="90")
+        self.skip_meeting = tk.BooleanVar(value=True)
+        tk.Spinbox(every, from_=5, to=600, increment=5, textvariable=self.every, width=5, font=SMALL,
+                   command=self.update).pack(side="left")
+        tk.Label(every, text="분마다", font=SMALL).pack(side="left", padx=(2, 10))
+        tk.Checkbutton(every, text="회의 중엔 끝날 때까지 미루기", variable=self.skip_meeting,
+                       font=SMALL).pack(side="left")
+        self.every_frame, self.days_frame = every, days
+        self.every.trace_add("write", lambda *_: self.update())
+        self.preview = tk.Label(body, text=" ", font=SMALL, fg="#777777")
+        self.preview.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        buttons = tk.Frame(body)
+        buttons.grid(row=6, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        tk.Button(buttons, text="추가", font=FONT, width=8, command=self.submit).pack(side="left", padx=4)
+        tk.Button(buttons, text="취소", font=FONT, width=8, command=self.close).pack(side="left")
+        self.when_e.bind("<KeyRelease>", lambda e: self.update())
+        w.bind("<Return>", lambda e: self.submit())
+        self.update()
+        self.when_e.focus_set()
+
+    def rep(self):
+        kind = next(k for k, label in REPEAT_CHOICES if label == self.repeat.get())
+        rep = {"type": kind}
+        if kind == "days":
+            rep["days"] = [i for i, v in enumerate(self.day_vars) if v.get()]
+        if kind == "interval":
+            try:
+                rep["minutes"] = max(5, min(600, int(self.every.get())))
+            except ValueError:
+                rep["minutes"] = 90
+            rep["skip_meeting"] = bool(self.skip_meeting.get())
+        return rep
+
+    def resolve(self):
+        """(시각, 반복 규칙) — 시각을 알아볼 수 없으면 시각은 None.
+        '몇 분마다'는 시각을 비워 두면 지금부터 그 간격 뒤가 처음."""
+        rep = self.rep()
+        t = parse_when(self.when.get())
+        if rep["type"] == "interval" and not self.when.get().strip():
+            t = time.time() + rep["minutes"] * 60
+        if t and rep["type"] == "weekly":
+            rep["days"] = [time.localtime(t).tm_wday]
+        if t and rep["type"] not in ("none", "interval"):
+            t = align_to_repeat(t, rep)
+        return t, rep
+
+    def update(self):
+        rep = self.rep()
+        if rep["type"] == "interval":                # 요일 칸 대신 간격 칸
+            self.days_frame.grid_remove()
+            self.every_frame.grid()
+        else:
+            self.every_frame.grid_remove()
+            self.days_frame.grid()
+        for cb in self.day_boxes:
+            cb.configure(state="normal" if rep["type"] == "days" else "disabled")
+        s = self.when.get().strip()
+        t, rep = self.resolve()
+        if not s and rep["type"] == "interval":
+            self.preview.config(text=f"→ 지금부터 {repeat_label(rep)} 알려 드려요 (처음: {fmt_when(t)})",
+                                fg="#2e7d32")
+        elif not s:
+            self.preview.config(text=" ", fg="#777777")
+        elif not t:
+            self.preview.config(text="시간을 알아볼 수 없어요", fg="#c62828")
+        elif rep["type"] == "days" and not rep.get("days"):
+            self.preview.config(text="반복할 요일을 골라 주세요", fg="#c62828")
+        else:
+            extra = f" · {repeat_label(rep)} 반복" if repeat_label(rep) else ""
+            self.preview.config(text=f"→ {fmt_when(t)}에 알려 드려요{extra}", fg="#2e7d32")
+
+    def submit(self):
+        t, rep = self.resolve()
+        self.update()
+        if not t:
+            self.when_e.focus_set()
+            return
+        if rep["type"] == "days" and not rep.get("days"):
+            return
+        if not self.text.get().strip():
+            self.preview.config(text="할 일을 적어 주세요", fg="#c62828")
+            self.text_e.focus_set()
+            return
+        self.app.add_reminder(t, self.text.get().strip(), rep)
+        self.close()
+
+
+# ---------------------------------------------------------------- 메모 창 --
+class MemoInput(Window):
+    """Ctrl+Alt+M: 떠오른 생각을 바로 적는 작은 창."""
+    title = "빠른 메모"
+    topmost = True
+
+    def build(self):
+        w = self.win
+        w.resizable(False, False)
+        body = tk.Frame(w, padx=12, pady=10)
+        body.pack()
+        self.text = tk.Text(body, font=FONT, width=40, height=4, wrap="word")
+        self.text.pack()
+        tk.Label(body, text="Enter 줄바꿈 · Shift+Enter 저장 · Esc 닫기", font=SMALL,
+                 fg="#777777").pack(anchor="w", pady=(4, 0))
+        self.text.bind("<Return>", self.on_enter)
+        self.text.focus_set()
+
+    def on_enter(self, e):
+        if not e.state & 0x1:                # Enter = 줄바꿈, Shift+Enter = 저장
+            return None
+        text = self.text.get("1.0", "end").strip()
+        if text:
+            self.app.memo_add(text)
+        self.close()
+        return "break"
+
+
+class MemoEditWindow(Window):
+    """메모 목록에서 메모를 클릭하면 열리는 수정 창 (메모마다 하나)."""
+    title = "메모 수정"
+
+    def __init__(self, app, memo):
+        self.memo = memo
+        self.original = memo["text"]
+        super().__init__(app)
+        self.text.focus_set()
+
+    def build(self):
+        w = self.win
+        w.minsize(360, 200)
+        body = tk.Frame(w, padx=12, pady=10)
+        body.pack(fill="both", expand=True)
+        bar = tk.Frame(body)                     # 창을 줄여도 버튼이 남게 먼저 배치
+        bar.pack(side="bottom", fill="x", pady=(8, 0))
+        tk.Label(bar, text="Enter 줄바꿈 · Shift+Enter 저장 · Esc 닫기", font=SMALL,
+                 fg="#777777").pack(side="left")
+        tk.Button(bar, text="취소", font=FONT, width=6, command=self.close).pack(side="right")
+        tk.Button(bar, text="저장", font=FONT, width=6, command=self.save).pack(side="right", padx=6)
+        sb = tk.Scrollbar(body, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.text = tk.Text(body, font=FONT, width=46, height=9, wrap="word", undo=True,
+                            yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.text.yview)
+        self.text.insert("1.0", self.original)
+        self.text.edit_reset()                   # Ctrl+Z 로 처음 내용까지 지워지지 않게
+        self.text.mark_set("insert", "end-1c")
+        self.text.see("insert")
+        self.text.bind("<Return>", self.on_enter)
+
+    def content(self):
+        return self.text.get("1.0", "end").strip()
+
+    def on_enter(self, e):
+        if not e.state & 0x1:                    # Enter = 줄바꿈, Shift+Enter = 저장
+            return None
+        self.save()
+        return "break"
+
+    def save(self):
+        from tkinter import messagebox
+        text, store = self.content(), self.app.memos
+        if len(text) > store.MAX_LEN:
+            messagebox.showinfo("메모 수정", f"메모는 {store.MAX_LEN}자까지 적을 수 있어요. "
+                                f"(지금 {len(text)}자)", parent=self.win)
+            return
+        if not text:
+            if messagebox.askyesno("메모 수정", "내용이 비었어요. 이 메모를 지울까요?", parent=self.win):
+                self.destroy()
+                i = store.index(self.memo)
+                if i >= 0:
+                    self.app.memo_delete(i)
+            return
+        if store.index(self.memo) < 0:           # 수정하는 동안 지워진 메모
+            again = messagebox.askyesno("메모 수정", "수정하는 동안 지워진 메모예요. 새 메모로 저장할까요?",
+                                        parent=self.win)
+            self.destroy()
+            if again:
+                self.app.memo_add(text)
+            return
+        self.destroy()
+        if text != self.original.strip():
+            self.app.memo_update(self.memo, text)
+
+    def close(self):
+        """저장하지 않은 내용이 있으면 물어보고 닫음."""
+        from tkinter import messagebox
+        if self.alive() and self.content() != self.original.strip() and not messagebox.askyesno(
+                "메모 수정", "고친 내용을 저장하지 않고 닫을까요?", parent=self.win):
+            return
+        self.destroy()
+
+    def destroy(self):
+        super().close()
+
+
+class MemoListWindow(Window):
+    title = "메모 목록"
+    MAX_ROWS = 200                               # 한 번에 보여 주는 수 (나머지는 검색으로)
+
+    def build(self):
+        w = self.win
+        w.minsize(460, 320)
+        self.editors = {}                        # id(메모) -> 수정 창
+        self.search_job = None
+        self.labels = []
+        top = tk.Frame(w, padx=12, pady=8)
+        top.pack(fill="x")
+        tk.Button(top, text="새 메모 (Ctrl+Alt+M)", font=FONT,
+                  command=lambda: self.app.open_window("memo")).pack(side="left")
+        tk.Button(top, text="모두 지우기", font=FONT, command=self.clear_all).pack(side="right")
+        tk.Button(top, text="마크다운으로 내보내기...", font=FONT, command=self.export).pack(side="right", padx=6)
+        find = tk.Frame(w, padx=12)
+        find.pack(fill="x")
+        tk.Label(find, text="검색", font=FONT).pack(side="left")
+        self.query = tk.StringVar(master=w)
+        self.entry = tk.Entry(find, font=FONT, textvariable=self.query)
+        self.entry.pack(side="left", fill="x", expand=True, padx=6, ipady=2)
+        tk.Button(find, text="✕", font=SMALL, width=2, relief="flat", fg="#999999",
+                  command=self.clear_search).pack(side="left")
+        self.tagbar = tk.Frame(w, padx=12)              # 많이 쓴 #태그 (누르면 그 태그로 검색)
+        self.tagbar.pack(fill="x", pady=(4, 0))
+        self.info = tk.Label(w, font=SMALL, fg="#777777", anchor="w", padx=12)
+        self.info.pack(fill="x", pady=(2, 0))
+        box = tk.Frame(w, padx=12, pady=6)
+        box.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(box, highlightthickness=0, width=480, height=320)
+        sb = tk.Scrollbar(box, orient="vertical", command=self.canvas.yview)
+        self.rows = tk.Frame(self.canvas)
+        self.rows.bind("<Configure>", lambda e: self.canvas.configure(
+            scrollregion=self.canvas.bbox("all")))
+        self.row_win = self.canvas.create_window((0, 0), window=self.rows, anchor="nw")
+        self.canvas.bind("<Configure>", self.on_resize)
+        self.canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        w.bind("<MouseWheel>", self.on_wheel)
+        w.bind("<Control-f>", lambda e: self.focus_search())
+        self.entry.bind("<Escape>", self.on_search_escape)
+        self.query.trace_add("write", lambda *a: self.search_later())
+        self.refresh()
+        w.after_idle(self.focus_search)
+
+    # ----- 검색
+    def focus_search(self):
+        if self.alive():
+            self.entry.focus_set()
+            self.entry.select_range(0, "end")
+        return "break"
+
+    def clear_search(self):
+        self.query.set("")
+        self.entry.focus_set()
+
+    def on_search_escape(self, e):
+        if not self.query.get():
+            return None                          # 빈 칸이면 창 닫기 (창의 Esc 로 넘김)
+        self.clear_search()
+        return "break"
+
+    def search_later(self):
+        """글자를 칠 때마다 다시 그리지 않고 잠깐 멈추면 검색."""
+        if self.search_job:
+            self.win.after_cancel(self.search_job)
+        self.search_job = self.win.after(120, self.run_search)
+
+    def run_search(self):
+        self.search_job = None
+        if self.alive():
+            self.refresh()
+            self.canvas.yview_moveto(0)
+
+    # ----- 목록
+    def wrap_width(self):
+        return max(160, self.canvas.winfo_width() - 250)
+
+    def on_resize(self, e):
+        self.canvas.itemconfigure(self.row_win, width=e.width)
+        for lb in self.labels:
+            lb.configure(wraplength=self.wrap_width())
+
+    def on_wheel(self, e):
+        if self.rows.winfo_reqheight() > self.canvas.winfo_height():
+            self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+
+    def clear_all(self):
+        from tkinter import messagebox
+        n = len(self.app.memos.items)
+        if n and messagebox.askyesno("메모 목록", f"메모 {n}개를 모두 지울까요?\n(검색에 안 나온 메모도 지워져요)",
+                                     parent=self.win):
+            self.app.memos.clear()
+            self.app.after_memo_change()
+
+    def edit(self, memo):
+        w = self.editors.get(id(memo))
+        if w and w.alive():
+            w.show()
+            w.text.focus_set()
+        else:
+            self.editors[id(memo)] = MemoEditWindow(self.app, memo)
+
+    def refresh(self):
+        if not self.alive():
+            return
+        for child in self.rows.winfo_children():
+            child.destroy()
+        self.labels = []
+        total, query = len(self.app.memos.items), self.query.get().strip()
+        found = self.app.memos.search(query)
+        info = f"{total}개 중 {len(found)}개 찾음" if query else f"메모 {total}개"
+        if len(found) > self.MAX_ROWS:
+            info += f" (최근 {self.MAX_ROWS}개만 표시)"
+        self.info.config(text=info + " · 클릭하면 수정 · 글에 #태그 를 넣으면 위에 단추가 생겨요")
+        for c in self.tagbar.winfo_children():
+            c.destroy()
+        for tag, n in self.app.memos.tags():
+            on = query.casefold() == "#" + tag.casefold()
+            tk.Button(self.tagbar, text=f"#{tag} {n}", font=SMALL, relief="sunken" if on else "groove",
+                      bg="#e8e0ff" if on else None,
+                      command=lambda t=tag, on=on: self.query.set("" if on else "#" + t)).pack(side="left", padx=(0, 4))
+        if not found:
+            tk.Label(self.rows, text=f"'{query}' 검색 결과가 없어요" if query else "메모가 없어요",
+                     font=FONT, fg="#888888").pack(anchor="w", pady=10)
+        for i, m in found[:self.MAX_ROWS]:
+            row = tk.Frame(self.rows, pady=3)
+            row.pack(fill="x")
+            when = time.strftime("%m/%d %H:%M", time.localtime(m["created"]))
+            date = tk.Label(row, text=when, font=SMALL, fg="#999999", width=11, anchor="nw")
+            date.pack(side="left")
+            tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999",
+                      command=lambda i=i: self.app.memo_delete(i)).pack(side="right")
+            tk.Button(row, text="복사", font=SMALL, relief="flat",
+                      command=lambda t=m["text"]: self.copy(t)).pack(side="right")
+            tk.Button(row, text="할 일로", font=SMALL, relief="flat", fg="#6d5ba8",
+                      command=lambda i=i: self.app.memo_to_todo(i)).pack(side="right")
+            pinned = bool(m.get("pinned"))
+            tk.Button(row, text="📌" if pinned else "고정", font=SMALL, relief="flat",
+                      fg="#c05000" if pinned else "#999999",
+                      command=lambda m=m: self.pin(m)).pack(side="right")
+            label = tk.Label(row, text=m["text"], font=FONT, anchor="w", justify="left",
+                             wraplength=self.wrap_width(), bg="#fff6e0" if pinned else None)
+            label.pack(side="left", fill="x", expand=True)
+            self.labels.append(label)
+            for part in (row, date, label):      # 글·날짜·빈 곳 어디를 눌러도 수정
+                part.configure(cursor="hand2")
+                part.bind("<Button-1>", lambda e, m=m: self.edit(m))
+            label.bind("<Enter>", lambda e, lb=label: lb.configure(fg="#2b6cb0"))
+            label.bind("<Leave>", lambda e, lb=label: lb.configure(fg="black"))
+
+    def copy(self, text):
+        self.win.clipboard_clear()
+        self.win.clipboard_append(text)
+
+    def pin(self, memo):
+        if self.app.memos.toggle_pin(memo) is not None:
+            self.app.after_memo_change()
+
+    def export(self):
+        """지금 보이는 메모(검색 중이면 찾은 것만)를 .md 파일로."""
+        from tkinter import filedialog, messagebox
+        query = self.query.get().strip()
+        memos = [m for _, m in self.app.memos.search(query)]
+        if not memos:
+            messagebox.showinfo(self.title, "내보낼 메모가 없어요.", parent=self.win)
+            return
+        path = filedialog.asksaveasfilename(parent=self.win, title="메모 내보내기", defaultextension=".md",
+                                            initialfile=f"메모-{time.strftime('%Y%m%d')}.md",
+                                            filetypes=[("마크다운", "*.md"), ("텍스트", "*.txt")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.app.memos.to_markdown(memos))
+        except OSError as e:
+            messagebox.showerror(self.title, f"저장하지 못했어요: {e}", parent=self.win)
+            return
+        messagebox.showinfo(self.title, f"메모 {len(memos)}개를 저장했어요.\n{path}", parent=self.win)
+
+
+# ---------------------------------------------------------------- 계획·회고 --
+class PlanWindow(Window):
+    """아침: 오늘 가장 중요한 일 3가지 -> 할 일 목록 맨 위에."""
+    title = "오늘의 계획"
+    topmost = True
+
+    def build(self):
+        w = self.win
+        w.resizable(False, False)
+        body = tk.Frame(w, padx=16, pady=14)
+        body.pack()
+        tk.Label(body, text="좋은 아침이에요! 오늘 가장 중요한 일 3가지는?", font=BOLD).pack(anchor="w")
+        self.entries = []
+        for i in range(3):
+            row = tk.Frame(body)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=f"{i + 1}.", font=FONT, width=2).pack(side="left")
+            e = tk.Entry(row, font=FONT, width=36)
+            e.pack(side="left")
+            self.entries.append(e)
+        tk.Label(body, text="할 일 목록 맨 위에 넣어 드려요. 비워 둔 칸은 건너뛰어요.", font=SMALL,
+                 fg="#777777").pack(anchor="w", pady=(6, 0))
+        buttons = tk.Frame(body)
+        buttons.pack(anchor="e", pady=(10, 0))
+        tk.Button(buttons, text="할 일에 넣기", font=FONT, command=self.submit).pack(side="left", padx=4)
+        tk.Button(buttons, text="나중에", font=FONT, command=self.close).pack(side="left")
+        w.bind("<Return>", lambda e: self.submit())
+        self.entries[0].focus_set()
+
+    def submit(self):
+        items = [e.get().strip() for e in self.entries if e.get().strip()]
+        if items:
+            self.app.plan_save(items)
+        self.close()
+
+
+class ReviewWindow(Window):
+    """저녁(퇴근): 오늘 요약 + 한 줄 회고 + 기분 -> 일지."""
+    title = "오늘의 회고"
+    topmost = True
+    MOODS = ("좋음", "보통", "아쉬움")
+
+    def build(self):
+        w = self.win
+        w.resizable(False, False)
+        body = tk.Frame(w, padx=16, pady=14)
+        body.pack()
+        tk.Label(body, text="오늘도 수고했어요!", font=BOLD).pack(anchor="w")
+        tk.Label(body, text=self.app.stats.summary(), font=FONT, fg="#555555").pack(anchor="w", pady=(2, 8))
+        plan = self.app.journal.day().get("plan")
+        if plan:
+            tk.Label(body, text="아침 계획: " + " · ".join(plan), font=SMALL, fg="#6d5ba8",
+                     wraplength=380, justify="left").pack(anchor="w", pady=(0, 6))
+        tk.Label(body, text="오늘 한 줄 회고", font=FONT).pack(anchor="w")
+        self.entry = tk.Entry(body, font=FONT, width=44)
+        self.entry.insert(0, self.app.journal.day().get("review", ""))
+        self.entry.pack(anchor="w", pady=2)
+        self.mood = tk.StringVar(value=self.app.journal.day().get("mood", "보통"))
+        moods = tk.Frame(body)
+        moods.pack(anchor="w", pady=(4, 0))
+        tk.Label(moods, text="오늘 기분:", font=FONT).pack(side="left")
+        for m in self.MOODS:
+            tk.Radiobutton(moods, text=m, value=m, variable=self.mood, font=FONT).pack(side="left")
+        buttons = tk.Frame(body)
+        buttons.pack(anchor="e", pady=(10, 0))
+        tk.Button(buttons, text="저장", font=FONT, width=8, command=self.submit).pack(side="left", padx=4)
+        tk.Button(buttons, text="나중에", font=FONT, command=self.close).pack(side="left")
+        w.bind("<Return>", lambda e: self.submit())
+        self.entry.focus_set()
+
+    def submit(self):
+        self.app.review_save(self.entry.get().strip(), self.mood.get())
+        self.close()
+
+
+class JournalWindow(Window):
+    title = "일지 (계획·회고)"
+
+    def build(self):
+        w = self.win
+        w.minsize(460, 360)
+        text = tk.Text(w, font=FONT, wrap="word", padx=12, pady=10, width=56, height=22)
+        text.pack(fill="both", expand=True)
+        lines = []
+        for date in sorted(self.app.journal.data, reverse=True)[:30]:
+            j = self.app.journal.data[date]
+            lt = time.strptime(date, "%Y-%m-%d")
+            lines.append(f"■ {date} ({DAY_NAMES[lt.tm_wday]})")
+            if j.get("plan"):
+                lines.append("   계획: " + " · ".join(j["plan"]))
+            if j.get("review") or j.get("mood"):
+                lines.append(f"   회고: [{j.get('mood', '')}] {j.get('review', '')}")
+            lines.append("")
+        text.insert("1.0", "\n".join(lines) if lines else "아직 기록이 없어요.\n"
+                    "아침엔 '오늘의 계획', 퇴근 때는 '오늘의 회고'를 적으면 여기에 모여요.")
+        text.configure(state="disabled")
+
+
+# ---------------------------------------------------------------- 설정 창 --
+class SettingsWindow(Window):
+    """생산성 설정 (왼쪽: 집중·감지, 오른쪽: 건강·하루 리듬·기타)."""
+    title = "생산성 설정"
+
+    def build(self):
+        s = self.app.settings
+        w = self.win
+        w.resizable(False, False)
+        outer = tk.Frame(w, padx=14, pady=10)
+        outer.pack()
+        cols = tk.Frame(outer)
+        cols.pack()
+        left = tk.Frame(cols)
+        left.pack(side="left", anchor="n", padx=(0, 18))
+        right = tk.Frame(cols)
+        right.pack(side="left", anchor="n")
+        self.vars = {}
+
+        def section(parent, text):
+            tk.Label(parent, text=text, font=BOLD).pack(anchor="w", pady=(10, 2))
+
+        def row(parent):
+            f = tk.Frame(parent)
+            f.pack(anchor="w", padx=(10, 0), pady=1)
+            return f
+
+        def note(parent, text):
+            tk.Label(parent, text=text, font=SMALL, fg="#777777", wraplength=360,
+                     justify="left").pack(anchor="w", padx=(14, 0))
+
+        def check(f, key, text):
+            v = self.vars[key] = tk.BooleanVar(value=s[key])
+            tk.Checkbutton(f, text=text, variable=v, font=FONT).pack(side="left")
+
+        def spin(f, key, lo, hi, suffix):
+            v = self.vars[key] = tk.StringVar(value=str(s[key]))
+            tk.Spinbox(f, from_=lo, to=hi, textvariable=v, width=4, font=FONT).pack(side="left")
+            tk.Label(f, text=suffix, font=FONT).pack(side="left", padx=(2, 10))
+
+        def radio(parent, key, choices):
+            v = self.vars[key] = tk.StringVar(value=s[key])
+            f = row(parent)
+            for value, label in choices:
+                tk.Radiobutton(f, text=label, value=value, variable=v, font=FONT).pack(side="left")
+
+        # ----- 왼쪽
+        section(left, "뽀모도로")
+        f = row(left)
+        tk.Label(f, text="집중", font=FONT).pack(side="left")
+        spin(f, "pomo_focus", 5, 120, "분")
+        tk.Label(f, text="휴식", font=FONT).pack(side="left")
+        spin(f, "pomo_break", 1, 60, "분")
+        tk.Label(f, text="긴 휴식", font=FONT).pack(side="left")
+        spin(f, "pomo_long", 1, 60, "분")
+        f = row(left)
+        tk.Label(f, text="하루 목표", font=FONT).pack(side="left")
+        spin(f, "goal_pomos", 0, 30, "개 (0 = 끄기)")
+        check(row(left), "pomo_quiet", "집중하는 동안 친구들 조용히")
+        check(row(left), "pomo_auto", "휴식이 끝나면 다음 집중 자동 시작")
+        tk.Label(row(left), text="집중 배경음:", font=FONT).pack(side="left")
+        radio(left, "focus_sound", [(k, label.split(" ")[0]) for k, label in SOUNDS])
+
+        section(left, "회의 감지 (카메라·마이크 사용)")
+        check(row(left), "meeting_on", "회의 중이면 친구들을")
+        radio(left, "meeting_mode", [("hide", "숨기기"), ("quiet", "조용히만")])
+        f = row(left)
+        tk.Label(f, text="회의로 보지 않을 앱", font=FONT).pack(side="left")
+        self.ignore = tk.Entry(f, font=FONT, width=22)
+        self.ignore.insert(0, ", ".join(s["meeting_ignore"]))
+        self.ignore.pack(side="left", padx=(6, 0))
+        note(left, "마이크를 늘 켜 두는 앱(예: Discord)은 여기에 적으면 회의로 안 봐요")
+
+        section(left, "딴짓 감지 (집중하는 동안)")
+        check(row(left), "distract_on", "아래 단어가 맨 앞 창에 있으면 친구가 말려요")
+        f = row(left)
+        self.words = tk.Entry(f, font=FONT, width=40)
+        self.words.insert(0, ", ".join(s["distract_words"]))
+        self.words.pack(side="left")
+        note(left, "쉼표로 구분 (예: youtube, netflix, 웹툰)")
+
+        # ----- 오른쪽
+        section(right, "건강 알림 (자리에 있는 시간 기준)")
+        for key, text in (("health_eye", "눈 쉬기"), ("health_water", "물 마시기"),
+                          ("health_posture", "자세 바르게")):
+            f = row(right)
+            check(f, key + "_on", text)
+            tk.Label(f, text="  매", font=FONT).pack(side="left")
+            spin(f, key + "_min", 5, 240, "분마다")
+        f = row(right)
+        check(f, "typing_on", "손목 휴식: 쉬지 않고")
+        spin(f, "typing_min", 10, 180, "분 쓰면")
+        note(right, "키보드·마우스를 1분 넘게 안 쓰면 쉰 걸로 쳐요 (무엇을 쳤는지는 기록 안 함)")
+
+        section(right, "하루 리듬")
+        f = row(right)
+        check(f, "workday_on", "퇴근 시간")
+        self.end = tk.Entry(f, font=FONT, width=6)
+        self.end.insert(0, s["workday_end"])
+        self.end.pack(side="left", padx=(4, 8))
+        check(f, "workday_weekdays", "평일만")
+        check(row(right), "morning_plan", "아침에 '오늘 가장 중요한 일 3가지' 물어보기")
+        check(row(right), "evening_review", "퇴근 때 '오늘 한 줄 회고' 받기")
+        check(row(right), "weekly_report", "금요일 퇴근 때 주간 리포트 만들기")
+
+        f = row(right)
+        check(f, "week_warn", "주 근무 시간 알림 · 한도")
+        spin(f, "week_limit", 40, 68, "시간")
+        f = row(right)
+        check(f, "habit_remind", "습관 안 했으면 알림 ·")
+        self.habit_time = tk.Entry(f, font=FONT, width=6)
+        self.habit_time.insert(0, s["habit_time"])
+        self.habit_time.pack(side="left", padx=(4, 0))
+        check(row(right), "due_remind", "할 일 마감 하루 전·당일 알림")
+        check(row(right), "heat_suggest", "집중 잘 되는 시간에 뽀모도로 권하기")
+        check(row(right), "meeting_notes", "회의 메모 도우미 (시작 때 메모, 끝나면 후속 할 일)")
+        check(row(right), "workset_suggest", "출근하면 출근 세트 권하기")
+
+        section(left, "창 크기")
+        f = row(left)
+        tk.Label(f, text="대화 창  폭", font=FONT).pack(side="left")
+        spin(f, "chat_w", 320, 1600, "px  높이")
+        spin(f, "chat_h", 300, 1400, "px")
+        f = row(left)
+        tk.Label(f, text="다른 창  폭", font=FONT).pack(side="left")
+        spin(f, "win_w_pct", 70, 250, "%  높이")
+        spin(f, "win_h_pct", 70, 250, "%")
+        note(left, "대화 창은 끌어서 크기를 바꾸면 그 크기를 기억해요. 다른 창은 다음에 열 때부터 적용돼요")
+
+        section(right, "기타")
+        check(row(right), "todo_sign", "다음 할 일 팻말 들고 다니기")
+        check(row(right), "track_apps", "앱 사용 시간 기록 (이름만)")
+        check(row(right), "clip_on", "클립보드 기록 (메모리에만, 민감한 글 제외)")
+        f = row(right)
+        check(f, "dl_on", "다운로드 폴더가")
+        spin(f, "dl_max_gb", 1, 100, "GB /")
+        spin(f, "dl_max_files", 50, 5000, "개 넘으면 알림")
+        fails = self.app.hotkeys.failed if self.app.hotkeys else []
+        check(row(right), "hotkeys", "전역 단축키 Ctrl+Alt+P/R/H/L/S/M/W/T/V/Space")
+        if fails:
+            note(right, "다른 프로그램이 이미 쓰는 중: Ctrl+Alt+" + ", ".join(fails))
+
+        self.msg = tk.Label(outer, text=" ", font=SMALL, fg="#c62828")
+        self.msg.pack(anchor="w", pady=(8, 0))
+        buttons = tk.Frame(outer)
+        buttons.pack(anchor="e", pady=(4, 0))
+        tk.Button(buttons, text="저장", font=FONT, width=8, command=self.save).pack(side="left", padx=4)
+        tk.Button(buttons, text="취소", font=FONT, width=8, command=self.close).pack(side="left")
+
+    def save(self):
+        new = {}
+        for key, v in self.vars.items():
+            if isinstance(v, tk.BooleanVar):
+                new[key] = bool(v.get())
+            elif key in ("focus_sound", "meeting_mode"):
+                new[key] = v.get()
+            else:
+                try:
+                    new[key] = int(v.get())
+                except ValueError:
+                    self.msg.config(text="숫자를 확인해 주세요")
+                    return
+        if time_today(self.end.get()) is None:
+            self.msg.config(text="퇴근 시간은 18:00 처럼 적어 주세요")
+            return
+        new["workday_end"] = self.end.get().strip()
+        if time_today(self.habit_time.get()) is None:
+            self.msg.config(text="습관 알림 시간은 20:00 처럼 적어 주세요")
+            return
+        new["habit_time"] = self.habit_time.get().strip()
+        split = lambda s: [x.strip() for x in s.replace("\n", ",").split(",") if x.strip()][:50]
+        new["distract_words"] = split(self.words.get())
+        new["meeting_ignore"] = split(self.ignore.get())
+        for key, lo, hi in (("chat_w", 320, 1600), ("chat_h", 300, 1400), ("win_w_pct", 70, 250), ("win_h_pct", 70, 250)):
+            new[key] = max(lo, min(hi, new[key]))
+        self.app.apply_settings(new)
+        self.close()
+````
