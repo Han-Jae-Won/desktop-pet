@@ -192,6 +192,17 @@ class PetsMixin:
         self.save()
         return p
 
+    def summon_resting(self, nick):
+        """별명으로 쉬는 친구 데려오기."""
+        i = next((i for i, d in enumerate(self.resting) if d.get("nick") == nick), None)
+        if i is None or len(self.pets) >= 20 or self.resting[i]["species"] not in set(self.char_list()):
+            return None
+        saved = self.resting.pop(i)
+        self.add_pet(saved["species"], saved)
+        self.assign_roles()
+        self.save()
+        return self.pets[-1]
+
     def open_pet_info(self, pet):
         import petinfo
         w = self.ui_windows.get("petinfo")

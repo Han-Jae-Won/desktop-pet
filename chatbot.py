@@ -246,6 +246,8 @@ OPEN = re.compile(r"(?:열어|창\s*(?:띄|켜))" + TAIL)
 YES = re.compile(r"(?:네|넵|예|응|어|ㅇㅇ|ㅇ|그래|좋아|좋아요|ok|okay|yes|y|해|해줘|지워|지워줘|맞아)[.!~ ]*", re.I)
 NO = re.compile(r"(?:아니|아니요|아니오|아뇨|ㄴㄴ|no|n|취소|됐어|하지\s?마|그만)[.!~ ]*", re.I)
 CALL = re.compile(r"(?:불러|호출|와\s?봐|이리\s?와|데려와|모여|집합)" + TAIL)
+SEND = re.compile(r"(?:돌려\s*)?(?:보내|들여보내|쉬게\s*(?:해|하|보내)|퇴근시켜|집에\s*가|쉬러\s*가)" + TAIL)
+ALL_WORD = re.compile(r"모두|다들|전부|모든\s*(?:친구|펫)|다\s+(?=보내|들여|쉬게)")
 ANY_NOUN = "|".join(NOUNS.values())
 LEAD = re.compile(r"\s*(?:" + ANY_NOUN + r")(?:[가-힣\s]{0,8}?[:：]"
                   r"|(?:에다가|에다|에|으로|로|을|를)?\s*(?:추가|등록|저장)\s+\S)", re.I)
@@ -836,6 +838,10 @@ class Brain:
             called = self.call(text, pet)
             if called:
                 return [(None, called)]
+        if command(SEND, text):
+            sent = self.send_away(text, pet)
+            if sent:
+                return [(None, sent)]
         if not is_add(text) and re.search(r"브리핑|오늘 어때|하루 요약|오늘 요약", text):
             return [(None, self.briefing())]
         want = self.detect(text)
@@ -888,11 +894,15 @@ class Brain:
             for p in others:
                 p.come_to(pet)
             return f"{len(others)}명을 모두 불렀어요!" if others else "지금은 저 혼자 있어요. 친구를 추가해 주세요!"
-        names = [p.nick for p in app.pets if getattr(p, "nick", "")] + [p.species for p in app.pets] + list(app.char_list())
+        rest_nicks = {d["nick"]: d["species"] for d in app.resting if d.get("nick")}
+        names = [p.nick for p in app.pets if getattr(p, "nick", "")] + [p.species for p in app.pets] + \
+            list(rest_nicks) + list(app.char_list())
         name = max((n for n in names if n in text), key=len, default=None)
         if name:
             here = next((p for p in app.pets if getattr(p, "nick", "") == name), None) or \
                 next((p for p in app.pets if p.species == name), None)
+            if here is None and name in rest_nicks:          # 쉬고 있는 별명 친구
+                here = app.summon_resting(nick=name)
             if here is pet:
                 return "저 여기 있어요!"
             here = here or app.summon(species=name)
@@ -912,6 +922,51 @@ class Brain:
             here.come_to(pet)
             return f"{ROLES[role][0]} 담당 {here.species}을(를) 불렀어요!"
         return "누구를 부를까요? 담당이나 캐릭터 이름으로 말해 주세요. 예: 메모 담당 불러줘, 모두 모여"
+
+    def find_pet(self, text, me=None):
+        """문장에서 화면의 펫 하나 찾기: 별명·캐릭터 이름 > '메모 담당'·'메모 친구' 같은 담당 이름. 없으면 None.
+        ('할 일 목록 보내줘' 같은 말에 할 일 담당을 보내지 않도록, 담당 낱말만으로는 고르지 않음)"""
+        app = self.app
+        names = [(p.nick, p) for p in app.pets if getattr(p, "nick", "")] + [(p.species, p) for p in app.pets]
+        hit = max(((n, p) for n, p in names if n and n in text), key=lambda x: len(x[0]), default=None)
+        if hit:
+            return hit[1]
+        role = next((r for r, v in ROLES.items() if re.search(re.escape(v[0]) + r"\s*(?:담당|친구|펫)", text)), None)
+        if role is None and re.search(r"담당|친구|펫", text):
+            role = next((r for r, pat in NOUNS.items() if re.search(f"(?:{pat})\\s*(?:담당|친구|펫)", text, re.I)), None)
+        return app.role_pet(role) if role else None
+
+    def send_away(self, text, pet):
+        """친구 보내기(쉬게 하기): '메모 담당 보내줘', '콩이 쉬게 해줘', '모두 보내줘'. 못 찾으면 None."""
+        app = self.app
+        if ALL_WORD.search(text):
+            others = [p for p in app.pets if p is not pet]
+            if not others:
+                return "지금은 저 혼자 있어요."
+
+            def go():
+                left = [p for p in app.pets if p is not pet]
+                for p in left:
+                    app.remove_pet(p)
+                return f"{len(left)}명을 쉬게 보냈어요. 다시 부를 땐 '메모 담당 불러줘'처럼 불러 주세요."
+            return self.ask(f"저만 남기고 {len(others)}명을 모두 쉬게 보낼까요?", go)
+        target = self.find_pet(text, pet)
+        if target is None:
+            return None
+        return self.send_pet(target, pet)
+
+    def send_pet(self, target, me):
+        """펫 하나를 쉬게 보냄 (쉬는 친구로 보관). 반환: 대답."""
+        app = self.app
+        if target is me:
+            return "저는 슈퍼 비서라 여기 남아 있을게요. 다른 친구를 골라 주세요." if me.role == SUPER \
+                else "저를 쉬게 하려면 오른쪽 클릭 > '이 친구 쉬게 하기'를 눌러 주세요."
+        if target not in app.pets:
+            return "그 친구는 이미 쉬고 있어요."
+        name, role = target.name, app.role_label(target)
+        target.say("그럼 쉬러 갈게요~ 안녕!", 40)
+        app.remove_pet(target)
+        return f"{name}({role})을(를) 쉬게 보냈어요. 다시 부를 땐 '{name} 불러줘'라고 하세요."
 
     def run(self, role, text, plain=False):
         self.recent = role
@@ -954,6 +1009,7 @@ class Brain:
                 "· 라면 3분",
                 "· 오늘 브리핑  → 오늘 할 일·일정·날씨를 한 번에",
                 "· 모두 모여 / 메모 담당 불러줘  → 친구 부르기",
+                "· 메모 담당 보내줘 / 모두 보내줘  → 친구를 쉬게 보내기 (아래 '친구 보내기' 단추도 있어요)",
                 "",
                 "✨ 알아 두면 편해요",
                 "· 방금 넣은 건 '그거 지워', '그거 완료'로 가리켜요",
@@ -1964,10 +2020,17 @@ class ChatWindow(Window):
             self.hint_role = p.role
             for c in self.hints.winfo_children():
                 c.destroy()
-            for i, h in enumerate(SUPER_HINTS if p.role == SUPER else ROLES[p.role][2]):   # 한 줄에 셋
+            hints = SUPER_HINTS if p.role == SUPER else ROLES[p.role][2]
+            for i, h in enumerate(hints):   # 한 줄에 셋
                 tk.Button(self.hints, text=h.strip(), font=SMALL, relief="groove",
                           command=lambda h=h: self.use_hint(h)).grid(row=i // 3, column=i % 3, sticky="ew",
                                                                      padx=(0, 4), pady=1)
+            if p.role == SUPER:                               # 친구 보내기: 누르면 화면의 친구 목록
+                mb = tk.Menubutton(self.hints, text="🐾 친구 보내기 ▾", font=SMALL, relief="groove", bg="#eef4ff")
+                mb.menu = tk.Menu(mb, tearoff=0, postcommand=lambda mb=mb: self.fill_send_menu(mb.menu))
+                mb["menu"] = mb.menu
+                mb.grid(row=len(hints) // 3, column=len(hints) % 3, sticky="ew", padx=(0, 4), pady=1)
+                self.send_button = mb
         sugg = list(getattr(p.brain, "suggestions", []))
         title = getattr(p.brain, "suggest_title", "이걸 말한 건가요?")
         if sugg != self.sugg_shown:
@@ -2076,6 +2139,29 @@ class ChatWindow(Window):
         self.entry.focus_set()
         if not hint.endswith(" "):
             self.send()
+
+    def fill_send_menu(self, menu):
+        """'친구 보내기' 단추의 목록 (누를 때마다 새로)."""
+        from petbody import ROLE_LOOK
+        menu.delete(0, "end")
+        others = [q for q in self.app.pets if q is not self.pet]
+        if not others:
+            menu.add_command(label="화면에 다른 친구가 없어요", state="disabled")
+            return
+        for q in others:
+            icon = ROLE_LOOK.get(q.role, ("•", ""))[0]
+            menu.add_command(label=f"{icon} {q.name} · {self.app.role_label(q)}", command=lambda q=q: self.send_one(q))
+        menu.add_separator()
+        menu.add_command(label=f"모두 보내기 ({len(others)}명)", command=lambda: self.use_hint("모두 보내줘"))
+
+    def send_one(self, q):
+        """단추로 친구 하나 보내기: 대화에도 남김."""
+        if q not in self.app.pets:
+            return
+        reply = self.pet.brain.send_pet(q, self.pet)
+        self.pet.chat_log.append((None, f"{q.name} 보내기"))
+        self.pet.chat_log.append((self.pet.species, reply))
+        self.refresh()
 
     def history_step(self, d):
         """↑/↓: 이 창에서 보낸 말 다시 불러오기."""
