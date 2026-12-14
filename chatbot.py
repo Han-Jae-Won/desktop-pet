@@ -926,7 +926,8 @@ class Brain:
             return "로컬 AI 를 껐어요. 이제 모르는 말은 다시 단추로 골라 드려요."
         if AI_ON.search(text):
             app.set_llm(True, pet)
-            return (f"로컬 AI 를 켰어요. 알아듣지 못한 말은 {app.settings['llm_url']} 에 물어볼게요. 연결을 확인하는 중이에요…\n"
+            return (f"로컬 AI 를 켰어요. 알아듣지 못한 말은 {app.settings['llm_url']} 에 물어볼게요. "
+                    "연결을 확인하고 모델을 미리 GPU 에 올려 둘게요 (처음엔 1분쯤 걸려요)…\n"
                     "대화는 내 PC 의 AI 서버로만 가요. 'AI 모델: llama3.2'로 모델을, 'AI 꺼줘'로 끌 수 있어요.")
         return None
 
@@ -935,6 +936,7 @@ class Brain:
         app = self.app
         if getattr(app, "llm_task", None):
             return "🤖 로컬 AI 가 앞의 질문에 대답하는 중이에요. 조금만 기다려 주세요."
+        warming = getattr(app, "llm_warming", False)
         msgs = llm.history(pet.chat_log, pet)
         if msgs and msgs[-1]["role"] == "user":
             msgs[-1]["content"] = question
@@ -952,7 +954,8 @@ class Brain:
                 app.chat_post(pet, None, f"{answer}\n(로컬 AI · {used})", "대답 왔어요!", "데스크톱 펫 - AI")
         app.llm_task = net.Task("로컬 AI", lambda stop: llm.ask(url, model, msgs, name, role, stop),
                                 lambda task, result, why: app.tasks.put(lambda: finish(result, why)))
-        return "🤖 로컬 AI 에게 물어보는 중이에요… 대답이 오면 여기에 적을게요."
+        return ("🤖 로컬 AI 가 아직 모델을 올리는 중이라 조금 걸려요. 대답이 오면 여기에 적을게요." if warming
+                else "🤖 로컬 AI 에게 물어보는 중이에요… 대답이 오면 여기에 적을게요.")
 
     def did_you_mean(self, text):
         """못 알아들은 말: 오타를 고친 말, 할 일·메모로 넣기, 도움말을 단추로 보여 줌."""

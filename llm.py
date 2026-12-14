@@ -4,6 +4,8 @@
 - Ollama (http://localhost:11434, /api/chat) 와 LM Studio 같은 OpenAI 호환 서버 (주소가 /v1 로 끝남) 를 씀
 - 대화가 PC 밖으로 나가지 않도록 내 PC 주소(localhost·127.0.0.1·::1)만 받음
 - 규칙으로 알아듣지 못한 말만 보냄. 할 일·메모 같은 명령은 지금처럼 바로 처리
+- Ollama 는 모델을 GPU 메모리에 처음 올릴 때가 가장 느림 (이 PC GTX 1660 Ti: 올리기 78초, 대답 1초 안팎).
+  그래서 켤 때 미리 올려 두고(warm), 물어볼 때마다 KEEP_ALIVE 동안 내리지 말라고 함
 """
 import json
 import urllib.error
@@ -14,6 +16,7 @@ from net import NetError
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 TIMEOUT = 180                     # 처음 모델을 올릴 때는 CPU 에서 오래 걸림
+KEEP_ALIVE = "30m"                # 마지막으로 물은 뒤 이만큼 GPU 메모리에 둠 (Ollama)
 MAX_TURNS = 8                     # 앞의 대화를 이만큼까지 같이 보냄
 SYSTEM = ("너는 사용자의 바탕화면에 사는 데스크톱 펫 '{name}'이야. 맡은 일: {role}. "
           "한국어로 친근하고 짧게(5문장 이내) 대답해. 모르는 건 모른다고 말해. "
@@ -93,7 +96,7 @@ def ask(url, model, messages, name="펫", role="친구", stop=None):
         except (KeyError, IndexError, TypeError):
             raise NetError("로컬 AI 대답을 읽지 못했어요.")
     else:
-        body = {"model": model, "messages": msgs, "stream": False, "think": False}   # 생각 과정은 건너뛰어 빨리
+        body = {"model": model, "messages": msgs, "stream": False, "think": False, "keep_alive": KEEP_ALIVE}   # 생각 과정은 건너뛰어 빨리
         try:
             data = _call(base + "/api/chat", body)
         except NetError as e:
@@ -108,6 +111,29 @@ def ask(url, model, messages, name="펫", role="친구", stop=None):
     if not text:
         raise NetError("로컬 AI 가 빈 대답을 했어요.")
     return text, model
+
+
+def warm(url, model):
+    """모델을 미리 GPU 메모리에 올려 둠 (첫 질문이 느리지 않게). 돌려줌: (쓴 모델, 걸린 초)."""
+    import time
+    base, openai = check_url(url)
+    model = pick_model(url, model)
+    if openai:                                          # LM Studio 등은 서버가 알아서 올려 둠
+        return model, 0.0
+    t = time.time()
+    _call(base + "/api/generate", {"model": model, "keep_alive": KEEP_ALIVE})
+    return model, time.time() - t
+
+
+def loaded(url):
+    """지금 GPU·메모리에 올라가 있는 모델 이름들 (Ollama). 모르면 []."""
+    try:
+        base, openai = check_url(url)
+        if openai:
+            return []
+        return [m.get("name", "") for m in _call(base + "/api/ps", timeout=3).get("models", [])]
+    except NetError:
+        return []
 
 
 def strip_think(text):

@@ -179,6 +179,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.tray = self.make_tray()
         self.tray.run_detached()
         self.root.after(1500, self.welcome)
+        self.root.after(20000, self.warm_llm)          # 로컬 AI 를 켜 두었으면 모델을 미리 올려 둠
         self.root.after(TICK, self.loop)
 
     def welcome(self):

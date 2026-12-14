@@ -136,7 +136,29 @@ class ToolsMixin:
             else:
                 self.notify(text.replace("🤖 ", ""), "데스크톱 펫 - AI")
         net.Task("로컬 AI 확인", lambda stop: llm.models(url),
-                 lambda task, result, why: self.tasks.put(lambda: told(result, why)))
+                 lambda task, result, why: self.tasks.put(lambda: (told(result, why), why or self.warm_llm(pet))))
+
+    def warm_llm(self, pet=None):
+        """로컬 AI 모델을 미리 GPU 메모리에 올려 둠 (켤 때·앱을 시작할 때). 이미 올라가 있으면 넘어감."""
+        if not self.settings.get("llm_on") or getattr(self, "llm_warming", False):
+            return
+        url, model = self.settings.get("llm_url", ""), self.settings.get("llm_model", "")
+        self.llm_warming = True
+
+        def work(stop):
+            name = llm.pick_model(url, model)
+            if name in llm.loaded(url):
+                return name, None
+            return llm.warm(url, name)
+
+        def done(result, why):
+            self.llm_warming = False
+            if why or not result or result[1] is None or result[1] < 3:
+                return                                  # 실패는 물어볼 때 알려 줌, 금방 끝났으면 조용히
+            text = f"🤖 로컬 AI 모델({result[0]})을 미리 올려 뒀어요 ({result[1]:.0f}초). 이제 빨리 대답해요."
+            if pet:
+                self.chat_post(pet, None, text, "로컬 AI 준비 끝!", "데스크톱 펫 - AI")
+        net.Task("로컬 AI 준비", work, lambda task, result, why: self.tasks.put(lambda: done(result, why)))
 
     def chat_post(self, pet, worker, text, short, title):
         """뒤에서 하던 일의 결과를 그 대화에 적음 (대화 창이 닫혀 있으면 트레이로 알림)."""
