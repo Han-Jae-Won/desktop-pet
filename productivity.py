@@ -1917,6 +1917,22 @@ class SettingsWindow(Window):
         spin(f, "win_h_pct", 70, 250, "%")
         note(left, "대화 창은 끌어서 크기를 바꾸면 그 크기를 기억해요. 다른 창은 다음에 열 때부터 적용돼요")
 
+        section(left, "성능 · 연동")
+        check(row(left), "idle_slow", "모두 자거나 멈추면 천천히 그리기 (CPU 아끼기)")
+        check(row(left), "dnd_sync", "Windows 방해 금지·집중 모드면 알림 팝업·혼잣말 쉬기")
+        check(row(left), "icon_visit", "가끔 바탕화면 아이콘 옆에 놀러 가기")
+        check(row(left), "llm_on", "로컬 AI 로 모르는 말 대답 (Ollama·LM Studio)")
+        f = row(left)
+        tk.Label(f, text="주소", font=FONT).pack(side="left")
+        self.llm_url = tk.Entry(f, font=FONT, width=24)
+        self.llm_url.insert(0, s["llm_url"])
+        self.llm_url.pack(side="left", padx=(4, 8))
+        tk.Label(f, text="모델", font=FONT).pack(side="left")
+        self.llm_model = tk.Entry(f, font=FONT, width=12)
+        self.llm_model.insert(0, s["llm_model"])
+        self.llm_model.pack(side="left", padx=(4, 0))
+        note(left, "내 PC 주소(localhost)만 쓸 수 있어요. 모델을 비우면 서버의 첫 모델. LM Studio 는 http://localhost:1234/v1")
+
         section(right, "기타")
         check(row(right), "todo_sign", "다음 할 일 팻말 들고 다니기")
         check(row(right), "track_apps", "앱 사용 시간 기록 (이름만)")
@@ -1958,6 +1974,13 @@ class SettingsWindow(Window):
             self.msg.config(text="습관 알림 시간은 20:00 처럼 적어 주세요")
             return
         new["habit_time"] = self.habit_time.get().strip()
+        import llm                                    # 대화 창 쪽 모듈 (설정 창을 열 때만 필요)
+        try:
+            new["llm_url"] = llm.check_url(self.llm_url.get())[0]
+        except Exception as e:
+            self.msg.config(text=str(e))
+            return
+        new["llm_model"] = self.llm_model.get().strip()
         split = lambda s: [x.strip() for x in s.replace("\n", ",").split(",") if x.strip()][:50]
         new["distract_words"] = split(self.words.get())
         new["meeting_ignore"] = split(self.ignore.get())

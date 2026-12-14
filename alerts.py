@@ -73,7 +73,8 @@ class Alerts:
         self._open(item)
 
     def blocked(self):
-        return bool(self.app.fullscreen)
+        """전체 화면이거나 Windows 방해 금지 중이면 팝업을 미뤘다가 끝나면 띄움."""
+        return bool(self.app.fullscreen) or bool(getattr(self.app, "dnd", False))
 
     def _open(self, item):
         self.shown = [p for p in self.shown if p.alive()]
@@ -83,7 +84,7 @@ class Alerts:
         self.layout()
 
     def tick(self):
-        """1초마다: 전체 화면이 끝났으면 기다리던 팝업을 띄움."""
+        """1초마다: 전체 화면·방해 금지가 끝났으면 기다리던 팝업을 띄움."""
         if self.waiting and not self.blocked():
             items, self.waiting = self.waiting, []
             for it in items:

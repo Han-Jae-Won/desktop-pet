@@ -174,3 +174,52 @@ def _hmon_info(hmon):
     user32.GetMonitorInfoW(hmon, ctypes.byref(mi))
     m, w = mi.rcMonitor, mi.rcWork
     return (m.left, m.top, m.right, m.bottom), (w.left, w.top, w.right, w.bottom)
+
+
+# ---------------------------------------------------------------- 방해 금지 --
+# Windows 의 방해 금지(집중 지원) 상태. 공개 API 가 없어서 세 가지를 같이 봄:
+#   1) WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED (0 끔, 1 우선순위만, 2 알람만)  - Win10/11 방해 금지·집중 지원
+#   2) SHQueryUserNotificationState: 조용한 시간(6)·발표 모드(4)
+#   3) 설정 > 알림 을 통째로 끈 경우 (NOC_GLOBAL_SETTING_TOASTS_ENABLED = 0)
+_WNF_QUIET = 0x0D83063EA3BF1C75
+QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME = 4, 6
+
+
+def _wnf_quiet_profile():
+    try:
+        ntdll = ctypes.windll.ntdll
+        name = ctypes.c_ulonglong(_WNF_QUIET)
+        stamp, data, size = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong(4)
+        if ntdll.NtQueryWnfStateData(ctypes.byref(name), None, None, ctypes.byref(stamp),
+                                     ctypes.byref(data), ctypes.byref(size)) & 0xFFFFFFFF:
+            return 0
+        return data.value if size.value else 0
+    except Exception:
+        return 0
+
+
+def _notification_state():
+    try:
+        st = ctypes.c_int()
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(st)) == 0:
+            return st.value
+    except Exception:
+        pass
+    return 0
+
+
+def _toasts_off():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings") as k:
+            return winreg.QueryValueEx(k, "NOC_GLOBAL_SETTING_TOASTS_ENABLED")[0] == 0
+    except OSError:
+        return False
+
+
+def dnd_active():
+    """Windows 가 지금 알림을 쉬게 하고 있는가 (방해 금지·집중 지원·발표 모드·알림 끔)."""
+    return (_wnf_quiet_profile() != 0
+            or _notification_state() in (QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME)
+            or _toasts_off())

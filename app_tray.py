@@ -134,6 +134,8 @@ class TrayMixin:
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("이번 주 리포트 열기", act(self.open_weekly_report)),
                 pystray.MenuItem("통계 CSV로 저장", act(self.export_csv)),
+                pystray.MenuItem("일정을 캘린더 파일(.ics)로 내보내기", act(self.export_calendar)),
+                pystray.MenuItem("기록을 Markdown(.md)으로 내보내기", act(self.export_markdown)),
             )),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("공 던지기", act(self.spawn_ball)),
@@ -177,6 +179,16 @@ class TrayMixin:
                                  checked=lambda i: self.settings["meeting_notes"]),
                 pystray.MenuItem("집중하는 동안 조용히", act(lambda: self.toggle("pomo_quiet")),
                                  checked=lambda i: self.settings["pomo_quiet"]),
+                pystray.MenuItem(lambda i: "Windows 방해 금지 따라 조용히" + (" (지금 방해 금지)" if self.dnd else ""),
+                                 act(lambda: self.toggle("dnd_sync")),
+                                 checked=lambda i: self.settings["dnd_sync"]),
+                pystray.MenuItem("모두 잘 때 천천히 그리기 (CPU 아끼기)", act(lambda: self.toggle("idle_slow")),
+                                 checked=lambda i: self.settings["idle_slow"]),
+                pystray.MenuItem("가끔 바탕화면 아이콘 구경 가기", act(lambda: self.toggle("icon_visit")),
+                                 checked=lambda i: self.settings["icon_visit"]),
+                pystray.MenuItem("로컬 AI(Ollama·LM Studio)로 모르는 말 대답",
+                                 act(lambda: self.set_llm(not self.settings["llm_on"])),
+                                 checked=lambda i: self.settings["llm_on"]),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("전체 화면일 때 숨기기", act(lambda: self.toggle("hide_fullscreen")),
                                  checked=lambda i: self.settings["hide_fullscreen"]),
@@ -239,6 +251,8 @@ class TrayMixin:
         self.save_settings()
         if key == "hide_fullscreen":
             self.check_fullscreen()
+        if key == "dnd_sync":
+            self.check_dnd()
         if key == "break_reminder":
             self.next_break = time.time() + self.settings["break_minutes"] * 60
         if key == "pomo_quiet" and self.settings[key] and self.pomo_phase == "focus":
@@ -302,6 +316,10 @@ class TrayMixin:
             for w in self.chats.values():               # 열린 대화 창도 바로
                 if w.alive():
                     w.apply_chat_size()
+        if new.get("dnd_sync") != old["dnd_sync"]:
+            self.check_dnd()
+        if new.get("llm_on") and (not old["llm_on"] or new.get("llm_url") != old["llm_url"]):
+            self.set_llm(True)                          # 켜거나 주소를 바꾸면 연결 확인
         self.update_sign()
         self.tray.update_menu()
 

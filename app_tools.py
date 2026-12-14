@@ -7,6 +7,7 @@ import traceback
 import capture as cap
 import chatbot as bot
 import extras as ex
+import llm
 import net
 import shell
 
@@ -111,6 +112,31 @@ class ToolsMixin:
             report = "\n".join(head) + f"\n(출력이 {job.output.count(chr(10)) + 1}줄이라 'bash 출력' 창에 보여 드렸어요)"
         self.chat_post(pet, worker, report, "명령 끝!" if ok else "명령이 실패했거나 멈췄어",
                        "데스크톱 펫 - bash")
+
+    def set_llm(self, on, pet=None):
+        """로컬 AI 켜기·끄기. 켤 땐 서버에 붙는지 뒤에서 확인하고 결과를 알려 줌."""
+        self.settings["llm_on"] = bool(on)
+        self.save_settings()
+        self.tray.update_menu()
+        if not on:
+            return
+        url = self.settings.get("llm_url", "")
+
+        def told(result, why):
+            if why:
+                text = f"🤖 {why}\n(로컬 AI 는 켜 둔 채예요. 서버를 켠 뒤 다시 물어보세요. 주소: {url})"
+                short = "로컬 AI 서버에 붙지 못했어요."
+            else:
+                model = self.settings.get("llm_model") or (result[0] if result else "")
+                text = f"🤖 로컬 AI 연결 확인! 모델: {model or '(없음)'}" + (
+                    f"  (받아 둔 모델: {', '.join(result[:6])})" if result else "\n받아 둔 모델이 없어요. 예: ollama pull llama3.2")
+                short = "로컬 AI 연결 확인!"
+            if pet:
+                self.chat_post(pet, None, text, short, "데스크톱 펫 - AI")
+            else:
+                self.notify(text.replace("🤖 ", ""), "데스크톱 펫 - AI")
+        net.Task("로컬 AI 확인", lambda stop: llm.models(url),
+                 lambda task, result, why: self.tasks.put(lambda: told(result, why)))
 
     def chat_post(self, pet, worker, text, short, title):
         """뒤에서 하던 일의 결과를 그 대화에 적음 (대화 창이 닫혀 있으면 트레이로 알림)."""

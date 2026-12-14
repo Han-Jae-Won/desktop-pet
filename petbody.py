@@ -14,7 +14,7 @@ from winapi import (GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_N
 from config import is_night
 from art import (CHAR_GROUPS, CLIMB, COMMON_LINES, DEFAULT_ANIM, EXP, GRAVITY, H, IMAGE_CHARS, KEY,
     MAX_GROWTH, MAX_LEVEL, ORIENT_OF, ROT_STEPS, SPECIES, STAGES, VEC, W, WSIDE, body_height, build_images,
-    char_label, clamp, exp_need, frame_pils, hard_alpha, is_outer, smooth_rotate, stage_of, wrap_text)
+    LRU, char_label, clamp, exp_need, frame_pils, hard_alpha, is_outer, smooth_rotate, stage_of, wrap_text)
 from toys import BALL_R
 
 # 맡은 일별 아이콘·색 (발밑 이름표와 색 고리)
@@ -67,6 +67,7 @@ class Pet:
         self.brain = bot.Brain(app)
         self.chat_exp_at = 0.0                 # 대화로 경험치를 받은 시각
         self.called, self.call_ticks = None, 0     # 불려 가는 중: 누구에게
+        self.visit = None                          # 바탕화면 아이콘 구경 중 {name, x0, y0, tx, ty, face, t}
         self.crown_item = None
         self.tip_at, self.tip_n = 0.0, 0       # 맡은 일 풍선: 마지막으로 말한 시각, 말한 횟수
         self.hearts = []                       # [(캔버스 아이템, 남은 틱)]
@@ -145,8 +146,8 @@ class Pet:
         self.ch = max(H, int(big * 1.25) + 70)
         self.speed = SPECIES[self.species]["speed"] * self.speed_k * speed_x
         self.imgs = build_images(self.pils)
-        self.rot_cache = {}
-        self.xf_cache = {}                              # 특기 동작용 변형 그림
+        self.rot_cache = LRU(96)                        # 곡예 회전 그림
+        self.xf_cache = LRU(160)                        # 특기 동작용 변형 그림
         # 떠 있는 친구(float/fly)는 기본 그림이 바닥에서 이만큼 떠 있음
         self.base_lift = self.pils[("idle", -1)].height - self.pils[("base", -1)].height
         if getattr(self, "canvas", None):               # 이미 화면에 있으면 바로 반영
@@ -359,6 +360,30 @@ class Pet:
         self.bubble_text = text
         self.bubble_ticks = ticks
 
+    def skip_ticks(self, n, bubble_only=False):
+        """느린 틱에서 건너뛴 n 틱만큼 시간을 흘려보냄 (말풍선·잠·자라기가 벽시계대로)."""
+        if n <= 0:
+            return
+        if self.bubble_ticks > 1:
+            self.bubble_ticks = max(1, self.bubble_ticks - n)
+        if bubble_only:
+            return
+        if 0 < self.act_ticks < 10**5:
+            self.act_ticks = max(1, self.act_ticks - n)
+        for _ in range(n):
+            self.t += 1
+            if self.t % 1800 == 0:
+                self.gain_exp(EXP["time"])
+
+    def trim_caches(self, secs=300):
+        """곡예·특기 그림을 오래 안 썼으면 비움 (오래 켜 둬도 메모리가 늘지 않게)."""
+        return self.rot_cache.trim_idle(secs) + self.xf_cache.trim_idle(secs)
+
+    def resting(self):
+        """가만히 자는 중 (움직이는 게 없어 느린 틱이어도 됨)."""
+        return (self.act == "sleep" and self.state == "ground" and not self.fx and not self.hearts
+                and not self.called and not self.ball and not self.chase and not self.battle)
+
     def tick_bubble(self):
         """말풍선 시간만 흐름 (멈춤 중에도 부름)."""
         if self.bubble_ticks > 0:
@@ -480,6 +505,64 @@ class Pet:
         else:
             self.act, self.act_ticks = "trickgo", 1      # 가끔 곡예
 
+    # ----- 바탕화면 아이콘 구경
+    VISIT_HOP, VISIT_LOOK, VISIT_PUSH = 34, 150, 40          # 틱
+    VISIT_LINES = ["'{n}' 구경 중~", "'{n}'(이)다! 뭐 하는 거지?", "여기 '{n}' 있네!", "'{n}' 냄새 킁킁…"]
+
+    def can_visit(self):
+        return (self.state == "ground" and self.orient() == "floor" and self.act in ("idle", "walk")
+                and not (self.battle or self.chase or self.ball or self.called or self.frozen or self.stay
+                         or self.auto_hidden or self.trick_kind or self.pages))
+
+    def start_visit(self, name, rect):
+        """rect(아이콘 화면 좌표) 옆으로 폴짝 뛰어가서 구경하고 살짝 밀어 본 뒤 내려옴."""
+        l, t, r, b = rect
+        _, (L, T, R, B) = monitor_info((l + r) / 2, (t + b) / 2)
+        side = 1 if r + self.sw + 6 <= R else -1               # 오른쪽에 자리가 없으면 왼쪽
+        if side < 0 and l - self.sw - 6 < L:
+            return False
+        tx = r + self.sw / 2 + 2 if side > 0 else l - self.sw / 2 - 2
+        ty = min(b, B)                                          # 아이콘 아랫변에 발을 맞춤
+        self.visit = {"name": name or "아이콘", "x0": self.x, "y0": self.y, "tx": tx, "ty": ty,
+                      "face": -side, "t": 0}
+        self.ground, self.state = None, "visit"
+        self.act, self.act_ticks = "idle", 10**6
+        self.dir = 1 if tx > self.x else -1
+        self.clear_bubble()
+        self.say(random.choice(["저기 뭐지?", "구경 가 볼까~", "폴짝!"]), 40)
+        return True
+
+    def visit_step(self):
+        v = getattr(self, "visit", None)
+        if not v:
+            self.fall()
+            return
+        v["t"] += 1
+        t, hop, look, push = v["t"], self.VISIT_HOP, self.VISIT_LOOK, self.VISIT_PUSH
+        if t <= hop:                                            # 포물선으로 폴짝
+            k = t / hop
+            arc = 4 * k * (1 - k) * (120 + abs(v["ty"] - v["y0"]) * 0.25)
+            self.x = v["x0"] + (v["tx"] - v["x0"]) * k
+            self.y = v["y0"] + (v["ty"] - v["y0"]) * k - arc
+            self.set_frame("fall" if k < 0.95 else "idle")
+            if t == hop:
+                self.dir = v["face"]
+                self.say(random.choice(self.VISIT_LINES).format(n=v["name"] if len(v["name"]) <= 14 else v["name"][:13] + "…"), look)
+        elif t <= hop + look:
+            self.set_frame("blink" if t % 70 < 5 else ("happy" if (t // 40) % 3 == 1 else "idle"))
+        elif t <= hop + look + push:                            # 아이콘 쪽으로 영차영차
+            k = t - hop - look
+            if k == 1:
+                self.say("영차! 살짝 밀어 볼까~", push + 30)
+            self.x = v["tx"] + v["face"] * (3 if (k // 4) % 2 else 0)
+            self.set_frame("walk1" if (k // 4) % 2 else "walk2")
+        else:
+            self.x = v["tx"]
+            self.visit = None
+            self.say(random.choice(["재밌었다!", "꿈쩍도 안 하네~", "다음에 또 올게!"]), 50)
+            self.fall(-v["face"] * 1.5, -4.0)                    # 내려옴
+            self.act, self.act_ticks = "idle", 40
+
     def jump(self):
         if self.state != "ground":
             return
@@ -505,6 +588,8 @@ class Pet:
             self.update_air()
         elif self.state == "ground":
             self.update_ground()
+        elif self.state == "visit":
+            self.visit_step()
         else:
             self.set_frame("fall")
         self.place()
@@ -1209,8 +1294,6 @@ class Pet:
         key = (self.dir, round(sx * 50), round(sy * 50), round(ang / 2))
         img = self.xf_cache.get(key)
         if img is None:
-            if len(self.xf_cache) > 240:
-                self.xf_cache.clear()
             src = self.pils[("base", self.dir)]
             pic = "image" in SPECIES[self.species]
             w, h = src.size
@@ -1480,6 +1563,7 @@ class Pet:
 
     # ----- 마우스
     def on_press(self, e):
+        self.visit = None                                   # 구경 중에 집어 들면 그만
         self.press_bubble = self.on_bubble(e.x, e.y)      # 말풍선을 눌렀나 (뗄 때 대화 창)
         self.pressed = True
         self.prev_state = self.state

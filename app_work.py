@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 
+import export
 import extras as ex
 import productivity as prod
 import shell
@@ -113,6 +114,20 @@ class WorkMixin:
         self.stats.save(force=True)
         path = prod.export_csv(self.stats)
         shell.startfile(os.path.dirname(path))
+        return path
+
+    def export_calendar(self, open_folder=True):
+        """일정·마감을 .ics 로. 돌려줌: (경로, 일정 수)."""
+        path, n = export.export_ics(self.journal, self.todos)
+        if open_folder:
+            shell.startfile(os.path.dirname(path))
+        return path, n
+
+    def export_markdown(self, open_file=True):
+        self.stats.save(force=True)
+        path = export.export_markdown(self.journal, self.todos, self.stats, self.habits)
+        if open_file:
+            shell.startfile(path)
         return path
 
     # ----- 3. 할 일 목록

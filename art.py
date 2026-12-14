@@ -1,7 +1,9 @@
 """그림: 도트 스프라이트, 캐릭터 그림·그룹·애니메이션, 성장 단계, 효과 그림"""
 import os
 import sys
+import time
 import tkinter as tk
+from collections import OrderedDict
 from ctypes import wintypes as wt
 
 from PIL import Image, ImageDraw, ImageTk
@@ -16,6 +18,7 @@ S = 4                    # 픽셀 확대 배율
 KEY = "#ff00ff"          # 투명 처리 색
 W, H = 180, 160          # 펫 창 크기 (말풍선 공간 포함)
 TICK = 30                # ms
+SLOW_STEP = 4            # 모두 쉴 때는 틱을 이만큼 느리게 (120ms)
 GRAVITY = 0.7
 
 # 그림 문자: K 외곽선, W 털색, D 진한 색, B 배/주둥이, E 눈, H 눈 반짝,
@@ -261,17 +264,65 @@ def smooth_rotate(img, angle):
     return hard_alpha(img.rotate(angle, resample=Image.BICUBIC, expand=True))
 
 
-_char_cache = {}
+class LRU:
+    """오래 안 쓴 것부터 버리는 작은 캐시. 가장 최근 것(지금 화면에 있는 그림)은 버리지 않음."""
+
+    def __init__(self, size):
+        self.size = size
+        self.data = OrderedDict()
+        self.used = time.monotonic()
+
+    def get(self, key):
+        val = self.data.get(key)
+        if val is not None:
+            self.data.move_to_end(key)
+            self.used = time.monotonic()
+        return val
+
+    def __setitem__(self, key, val):
+        self.data[key] = val
+        self.data.move_to_end(key)
+        self.used = time.monotonic()
+        while len(self.data) > self.size:
+            self.data.popitem(last=False)
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def __len__(self):
+        return len(self.data)
+
+    def clear(self):
+        self.data.clear()
+
+    def trim_idle(self, secs):
+        """secs 초 넘게 안 썼으면 가장 최근 하나만 남기고 비움. 비운 개수를 돌려줌."""
+        if len(self.data) <= 1 or time.monotonic() - self.used < secs:
+            return 0
+        n = len(self.data) - 1
+        last = next(reversed(self.data))
+        keep = self.data[last]
+        self.data.clear()
+        self.data[last] = keep
+        return n
+
+
+_char_cache = LRU(48)                   # 그림 캐릭터 원본 (그룹을 바꾸면 예전 것부터 빠짐)
 
 
 def load_char_image(path):
-    if path not in _char_cache:
+    img = _char_cache.get(path)
+    if img is None:
         img = Image.open(path).convert("RGBA")
         # 투명한 부분의 색을 흰색으로 (줄일 때 가장자리가 검게 번지지 않게)
         white = Image.new("RGBA", img.size, (255, 255, 255, 0))
         white.paste(img, (0, 0), img)
-        _char_cache[path] = white
-    return _char_cache[path]
+        _char_cache[path] = img = white
+    return img
+
+
+def trim_char_cache(secs):
+    return _char_cache.trim_idle(secs)
 
 
 def lift_img(img, px):

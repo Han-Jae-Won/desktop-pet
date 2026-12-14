@@ -19,6 +19,7 @@ import tkinter as tk
 import capture as cap
 import extras as ex
 import fun
+import llm
 import net
 import phrases as ph
 import productivity as prod
@@ -248,6 +249,16 @@ NO = re.compile(r"(?:아니|아니요|아니오|아뇨|ㄴㄴ|no|n|취소|됐어
 CALL = re.compile(r"(?:불러|호출|와\s?봐|이리\s?와|데려와|모여|집합)" + TAIL)
 SEND = re.compile(r"(?:돌려\s*)?(?:보내|들여보내|쉬게\s*(?:해|하|보내)|퇴근시켜|집에\s*가|쉬러\s*가)" + TAIL)
 ALL_WORD = re.compile(r"모두|다들|전부|모든\s*(?:친구|펫)|다\s+(?=보내|들여|쉬게)")
+EXPORT_GO = r".*(?:내보내|뽑아|저장|만들어|파일로)"
+EXPORT_ICS = re.compile(r"(?:캘린더|달력|ics|아웃룩|outlook)" + EXPORT_GO + r"|일정\s*(?:을|를)?\s*내보내", re.I)
+EXPORT_MD = re.compile(r"(?:마크다운|markdown|\bmd\b|옵시디언|obsidian|노션|notion)" + EXPORT_GO
+                       + r"|기록\s*(?:을|를)?\s*내보내", re.I)
+AI_WORD = r"(?:로컬\s*)?(?:ai|에이아이|llm|올라마|ollama)"
+AI_ON = re.compile(AI_WORD + r"\s*(?:를|을)?\s*(?:켜|사용|쓸래|써\s*줘|연결)", re.I)
+AI_OFF = re.compile(AI_WORD + r"\s*(?:를|을)?\s*(?:꺼|끄|그만|쓰지\s*마|사용\s*안)", re.I)
+AI_MODEL = re.compile(AI_WORD + r"\s*모델\s*[:：=]?\s*(\S*)\s*$", re.I)
+AI_ASK = re.compile(r"^\s*(?:ai|에이아이|AI)\s*[:：,]\s*(.+)$|^\s*(?:ai|에이아이)(?:한테|에게)\s*(?:물어\s*(?:봐|줘)?)?\s*[:：,]?\s*(.+)$",
+                    re.I | re.S)
 ANY_NOUN = "|".join(NOUNS.values())
 LEAD = re.compile(r"\s*(?:" + ANY_NOUN + r")(?:[가-힣\s]{0,8}?[:：]"
                   r"|(?:에다가|에다|에|으로|로|을|를)?\s*(?:추가|등록|저장)\s+\S)", re.I)
@@ -564,9 +575,9 @@ class Brain:
         if out is None:
             out = self.super(text, pet) if role == SUPER else [(None, self.specialist(text, role))]
         if orig and out and not self.pending and len(norm(orig)) <= 40:
-            out = out[:-1] + [(out[-1], out[-1] + f"\n\n앞으로 '{orig}'라고 해도 이렇게 알아들을까요?")]
+            out = out[:-1] + [(out[-1][0], out[-1][1] + f"\n\n앞으로 '{orig}'라고 해도 이렇게 알아들을까요?")]
             self.pending = lambda: self.alias_add(orig, said)
-            out[-1] = (out[-1], out[-1] + " (네 / 아니요)")
+            out[-1] = (out[-1][0], out[-1][1] + " (네 / 아니요)")
         return out
         
     # ----- 내가 정한 말 (별명): '말 등록: 퇴근 = 오늘 요약'
@@ -845,6 +856,9 @@ class Brain:
                 who = f"{p.species}가 맡고 있어요." if p else "맡은 친구가 화면에 없으면 제가 대신 해요."
                 return [(None, self.help(topic, asked_super=True) + f"\n({ROLES[topic][0]} 일은 {who})")]
             return [(None, self.help(SUPER))]
+        tools = self.tool_commands(text, pet)
+        if tools:
+            return [(None, tools)]
         if command(CALL, text):
             called = self.call(text, pet)
             if called:
@@ -865,7 +879,80 @@ class Brain:
         answer = self.small_talk(text) or self.clock(text) or calc(text)
         if answer:
             return [(None, answer)]
+        if self.app.settings.get("llm_on"):              # 모르는 말: 로컬 AI 에게
+            return [(None, self.ask_llm(text, pet))]
         return [(None, self.did_you_mean(text))]
+
+    # ----- 내보내기·로컬 AI
+    def tool_commands(self, text, pet):
+        """캘린더·Markdown 내보내기와 로컬 AI 명령. 아니면 None."""
+        app = self.app
+        if is_add(text):
+            return None
+        if EXPORT_ICS.search(text):
+            try:
+                path, n = app.export_calendar()
+            except OSError:
+                return "캘린더 파일을 저장하지 못했어요."
+            if not n:
+                return (f"내보낼 일정이 없어서 빈 캘린더 파일을 만들었어요.\n{path}\n"
+                        "'오늘 일정'에 블록을 넣거나 할 일에 마감을 붙이면 들어가요.")
+            return (f"일정 {n}개를 캘린더 파일로 저장했어요. 폴더를 열어 드렸어요.\n{path}\n"
+                    "Google 캘린더: 설정 → 가져오기 / Outlook: 파일 → 열기 및 내보내기 → 가져오기")
+        if EXPORT_MD.search(text):
+            try:
+                path = app.export_markdown()
+            except OSError:
+                return "Markdown 파일을 저장하지 못했어요."
+            return (f"최근 7일 계획·일정·회고·습관과 남은 할 일을 Markdown 으로 저장해서 열어 드렸어요.\n{path}\n"
+                    "Obsidian 금고 폴더에 넣거나 Notion 에 그대로 붙여 넣으면 돼요.")
+        if re.search(r"아이콘.*(?:구경|놀러|가\s*봐|가\s*볼래)|바탕\s*화면\s*(?:구경|탐험)", text):
+            return app.icon_visit(tell=True)
+        m = AI_ASK.match(text)
+        if m:
+            q = (m.group(1) or m.group(2) or "").strip()
+            if not app.settings.get("llm_on"):
+                return ("로컬 AI 가 꺼져 있어요. 'AI 켜줘'라고 하거나 트레이 → 설정 → '로컬 AI(Ollama)로 대답'을 켜 주세요.\n"
+                        "Ollama 나 LM Studio 를 내 PC 에 먼저 설치해 두어야 해요.")
+            return self.ask_llm(q, pet) if q else "무엇을 물어볼까요? 예: AI: 오늘 저녁 메뉴 추천해 줘"
+        m = AI_MODEL.search(text)
+        if m:
+            name = m.group(1).strip()
+            app.settings["llm_model"] = name
+            app.save_settings()
+            return f"로컬 AI 모델을 '{name}'(으)로 바꿨어요." if name else "로컬 AI 모델을 서버의 첫 모델로 쓸게요."
+        if AI_OFF.search(text):
+            app.set_llm(False)
+            return "로컬 AI 를 껐어요. 이제 모르는 말은 다시 단추로 골라 드려요."
+        if AI_ON.search(text):
+            app.set_llm(True, pet)
+            return (f"로컬 AI 를 켰어요. 알아듣지 못한 말은 {app.settings['llm_url']} 에 물어볼게요. 연결을 확인하는 중이에요…\n"
+                    "대화는 내 PC 의 AI 서버로만 가요. 'AI 모델: llama3.2'로 모델을, 'AI 꺼줘'로 끌 수 있어요.")
+        return None
+
+    def ask_llm(self, question, pet):
+        """로컬 AI 에게 뒤에서 물어보고, 대답은 대화 창에 이어서 적음."""
+        app = self.app
+        if getattr(app, "llm_task", None):
+            return "🤖 로컬 AI 가 앞의 질문에 대답하는 중이에요. 조금만 기다려 주세요."
+        msgs = llm.history(pet.chat_log, pet)
+        if msgs and msgs[-1]["role"] == "user":
+            msgs[-1]["content"] = question
+        else:
+            msgs.append({"role": "user", "content": question})
+        url, model = app.settings.get("llm_url", ""), app.settings.get("llm_model", "")
+        name, role = pet.name, app.role_label(pet)
+
+        def finish(result, why):
+            app.llm_task = None
+            if why:
+                app.chat_post(pet, None, f"🤖 {why}", "로컬 AI 에 묻지 못했어요.", "데스크톱 펫 - AI")
+            elif result and result[0]:
+                answer, used = result
+                app.chat_post(pet, None, f"{answer}\n(로컬 AI · {used})", "대답 왔어요!", "데스크톱 펫 - AI")
+        app.llm_task = net.Task("로컬 AI", lambda stop: llm.ask(url, model, msgs, name, role, stop),
+                                lambda task, result, why: app.tasks.put(lambda: finish(result, why)))
+        return "🤖 로컬 AI 에게 물어보는 중이에요… 대답이 오면 여기에 적을게요."
 
     def did_you_mean(self, text):
         """못 알아들은 말: 오타를 고친 말, 할 일·메모로 넣기, 도움말을 단추로 보여 줌."""
@@ -1021,6 +1108,8 @@ class Brain:
                 "· 오늘 브리핑  → 오늘 할 일·일정·날씨를 한 번에",
                 "· 모두 모여 / 메모 담당 불러줘  → 친구 부르기",
                 "· 메모 담당 보내줘 / 모두 보내줘  → 친구를 쉬게 보내기 (아래 '친구 보내기' 단추도 있어요)",
+                "· 일정 캘린더로 내보내줘 / 기록 마크다운으로 내보내줘  → .ics·.md 파일 (구글 캘린더·Outlook·Obsidian·Notion)",
+                "· AI 켜줘 / AI: 질문  → 내 PC 의 로컬 AI(Ollama·LM Studio)에게 묻기 (기본은 꺼져 있어요)",
                 "",
                 "✨ 알아 두면 편해요",
                 "· 방금 넣은 건 '그거 지워', '그거 완료'로 가리켜요",
@@ -1060,6 +1149,12 @@ class Brain:
                   "· 마우스를 올려 두면 맡은 일 설명 · 발밑 이름표와 색 고리로 담당 구분",
                   "· 끌어서 옮기기 · 오른쪽 클릭 > 이름 붙이기 / 이 친구만 멈추기 / 여기 머무르기",
                   "· 바탕화면 빈 곳 더블클릭: 모두 멈춤 / 다시 움직임",
+                  "",
+                  "🔗 연동 (슈퍼 비서에게)",
+                  "· 일정 캘린더로 내보내줘 → .ics (구글 캘린더·Outlook) · 기록 마크다운으로 내보내줘 → .md (Obsidian·Notion)",
+                  "· AI 켜줘 / AI: 질문 → 내 PC 의 로컬 AI(Ollama·LM Studio)에게 묻기 · AI 꺼줘",
+                  "· 아이콘 구경 가 → 친구가 바탕화면 아이콘 옆으로 놀러 가요",
+                  "· Windows 방해 금지 중엔 알림 팝업·혼잣말을 쉬어요",
                   "",
                   "⚙ 트레이 아이콘",
                   "· 클릭: 숨기기/보이기 · 오른쪽 클릭: 설정, 프로그램 실행, 백업, 친구 추가",

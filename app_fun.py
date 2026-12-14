@@ -1,15 +1,21 @@
 """App 의 빠른 타이머·물/스트레칭·시간/날씨 반응·글귀·맡은 일 풍선"""
+import ctypes
 import random
 import re
+import threading
 import time
 import winsound
+from ctypes import wintypes as wt
 
 import chatbot as bot
+import desk_icons
 import fun
+from desktop import desktop_list_at
 import net
 import phrases as ph
 
 from config import ROLE_TIP_TICKS
+from winapi import MY_PID, user32
 from art import TIMER_COLOR
 
 
@@ -289,3 +295,50 @@ class FunMixin:
             raw = hints[(p.tip_n // 2 - 1) % len(hints)]
             hint = raw.strip().rstrip(":")
             p.say(f"나를 클릭해서 '{hint}' 하고 말해 봐!", ROLE_TIP_TICKS, hint=raw)
+
+    # ----- 바탕화면 아이콘 구경
+    def icon_visit(self, pet=None, tell=False):
+        """보이는 바탕화면 아이콘 하나를 골라 친구가 놀러 감 (아이콘 목록은 뒤에서 읽음).
+        돌려줌: 바로 할 대답 (tell 일 때)."""
+        if getattr(self, "icon_busy", False):
+            return "지금 다른 친구가 구경 가는 중이에요."
+        free = [p for p in ([pet] if pet else self.pets) if p in self.pets and p.can_visit()]
+        if not free:
+            return "지금은 구경 갈 수 있는 친구가 없어요. (자거나 바쁜 중이에요)"
+        who = random.choice(free)
+        self.icon_busy = True
+
+        def work():
+            try:
+                found = desk_icons.icons()
+            except Exception:
+                found = []
+            self.tasks.put(lambda: self.icon_go(who, found, tell))
+        threading.Thread(target=work, daemon=True).start()
+        return f"{who.species}이(가) 바탕화면 아이콘 구경을 가요!" if tell else None
+
+    def icon_go(self, who, found, tell):
+        self.icon_busy = False
+        if who not in self.pets or not who.can_visit():
+            return
+        seen = []
+        for name, (l, t, r, b) in found:              # 창에 가려지지 않은 아이콘만
+            cx, cy = (l + r) // 2, (t + b) // 2
+            if desktop_list_at(cx, cy)[1] or self.pet_at(cx, cy):
+                seen.append((name, (l, t, r, b)))
+        if not seen:
+            if tell:
+                who.say("보이는 아이콘이 없네… (창에 가려져 있어요)", 80)
+            return
+        seen.sort(key=lambda it: abs((it[1][0] + it[1][2]) / 2 - who.x) + abs(it[1][3] - who.y) * 0.5)
+        name, rect = random.choice(seen[:5])          # 가까운 것 가운데 하나
+        if not who.start_visit(name, rect) and tell:
+            who.say("거긴 너무 끝이라 못 가겠어~", 60)
+
+    def pet_at(self, x, y):
+        """(x, y) 가 우리 펫 창 위인가 (그 밑은 바탕화면일 수도)."""
+        h = user32.WindowFromPoint(wt.POINT(int(x), int(y)))
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        return pid.value == MY_PID
+

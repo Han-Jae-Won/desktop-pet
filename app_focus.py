@@ -8,7 +8,7 @@ import extras as ex
 import productivity as prod
 from productivity import fmt_minutes
 
-from winapi import MY_PID, monitor_info
+from winapi import MY_PID, dnd_active, monitor_info
 from config import HEALTH, POMO_COLORS
 
 
@@ -205,10 +205,21 @@ class FocusMixin:
 
     # ----- 1. 집중 중 조용히
     def quiet(self):
+        if self.dnd:                                    # Windows 방해 금지
+            return True
         if self.meeting and self.settings["meeting_mode"] == "quiet":
             return True
         return self.settings["pomo_quiet"] and self.pomo_phase == "focus" \
             and self.pomo_paused is None
+
+    # ----- Windows 방해 금지 따라가기
+    def check_dnd(self):
+        """5초마다: Windows 가 방해 금지·집중 모드면 알림 팝업과 혼잣말을 쉼 (끝나면 밀린 팝업을 띄움)."""
+        now = bool(self.settings.get("dnd_sync", True)) and dnd_active()
+        if now == self.dnd:
+            return
+        self.dnd = now
+        self.tray.update_menu()
 
     # ----- 1. 회의 감지
     def meeting_hide(self):

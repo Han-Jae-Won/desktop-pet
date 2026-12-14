@@ -85,7 +85,14 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "dl_on": True,             # 다운로드 폴더 정리 알림
                     "dl_max_gb": 2,
                     "dl_max_files": 200,
-                    "dl_last": ""}
+                    "dl_last": "",
+                    # ---- 성능·연동
+                    "idle_slow": True,         # 모두 자거나 멈추면 틱을 느리게 (CPU 아낌)
+                    "dnd_sync": True,          # Windows 방해 금지·집중 모드면 알림·말풍선 쉬기
+                    "llm_on": False,           # 로컬 LLM(Ollama 등)으로 모르는 말 대답 (기본 끔)
+                    "llm_url": "http://localhost:11434",
+                    "llm_model": "",           #    "" = 서버에 있는 첫 모델
+                    "icon_visit": True}        # 가끔 바탕화면 아이콘 옆에 놀러 가기
 REMINDERS_FILE = os.path.join(os.path.dirname(SAVE_FILE), "reminders.json")
 POMO_COLORS = {"focus": "#e0533f", "break": "#2e9d5b", "long": "#2b7bbf", "paused": "#8a8a8a",
                "todo": "#6d5ba8", "workday": "#d9822b"}

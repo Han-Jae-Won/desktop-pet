@@ -3,16 +3,22 @@
 
 - 캡처는 %LOCALAPPDATA%\\DesktopPets\\captures 에 저장. 인터넷을 쓰지 않음
 - OCR 은 윈도우에 들어 있는 글자 인식(Windows.Media.Ocr)을 PowerShell 로 부름 (한국어 우선)
+  · PowerShell 하나를 띄워 두고 다시 씀 (처음 한 번만 느림). 5분 동안 안 쓰면 닫음
+  · 같은 그림을 다시 읽으면 저장해 둔 결과를 바로 돌려줌
 """
 import base64
 import ctypes
+import hashlib
 import io
 import os
+import queue
 import re
 import subprocess
 import tempfile
+import threading
 import time
 import tkinter as tk
+from collections import OrderedDict
 from ctypes import wintypes as wt
 from tkinter import filedialog, messagebox
 
@@ -145,6 +151,138 @@ $stream.Dispose()
 } catch { exit 4 }
 """
 
+# 띄워 둔 PowerShell: 한 줄(base64 "입력|출력")을 받을 때마다 읽고 "R 코드" 를 씀
+OCR_WORKER_PS = r"""
+$ErrorActionPreference = 'Stop'
+try {
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[void][Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics,ContentType=WindowsRuntime]
+[void][Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+[void][Windows.Globalization.Language,Windows.Foundation,ContentType=WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and
+  $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Wait-Op($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); [void]$t.Wait(-1); $t.Result }
+$engine = $null
+$ko = New-Object Windows.Globalization.Language 'ko'
+if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($ko)) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ko) }
+if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+} catch { [Console]::Out.WriteLine('R 4'); [Console]::Out.Flush(); exit 4 }
+[Console]::Out.WriteLine('READY'); [Console]::Out.Flush()
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $code = 0
+  try {
+    if (-not $engine) { $code = 3 } else {
+      $inOut = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line.Trim())).Split('|')
+      $file = Wait-Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($inOut[0])) ([Windows.Storage.StorageFile])
+      $stream = Wait-Op ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+      try {
+        $dec = Wait-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $bmp = Wait-Op ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $res = Wait-Op ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+        $text = ($res.Lines | ForEach-Object { $_.Text }) -join "`n"
+        [IO.File]::WriteAllText($inOut[1], $text, (New-Object Text.UTF8Encoding $false))
+        $bmp.Dispose()
+      } finally { $stream.Dispose() }
+    }
+  } catch { $code = 4 }
+  [Console]::Out.WriteLine("R $code"); [Console]::Out.Flush()
+}
+"""
+OCR_IDLE_CLOSE = 300                             # 이만큼(초) 안 쓰면 띄워 둔 PowerShell 을 닫음
+OCR_CACHE_SIZE = 32
+
+
+class OcrWorker:
+    """띄워 둔 PowerShell 에 글자 인식을 맡김. 한 번에 하나씩."""
+
+    def __init__(self):
+        self.proc = None
+        self.lines = None
+        self.lock = threading.Lock()
+        self.timer = None
+
+    def start(self):
+        exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\WindowsPowerShell\v1.0\powershell.exe")
+        self.proc = shell.popen([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                                 base64.b64encode(OCR_WORKER_PS.encode("utf-16-le")).decode()],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        self.lines = queue.Queue()
+        proc, lines = self.proc, self.lines
+
+        def pump():                                  # stdout 을 줄 단위로 큐에 (기다릴 때 시간 제한을 걸 수 있게)
+            try:
+                for raw in proc.stdout:
+                    lines.put(raw.decode("ascii", "replace").strip())
+            except (OSError, ValueError):
+                pass
+            lines.put(None)
+        threading.Thread(target=pump, daemon=True).start()
+        if self.read(OCR_TIMEOUT) != "READY":
+            self.close()
+            raise CaptureError("글자 인식을 시작하지 못했어요.")
+
+    def read(self, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            try:
+                line = self.lines.get(timeout=left)
+            except queue.Empty:
+                return None
+            if line is None or line == "READY" or line.startswith("R "):
+                return line
+
+    def run(self, src, out):
+        """src 를 읽어 out 에 씀. 돌려줌: 0 성공 / 3 언어 없음 / 4 실패."""
+        with self.lock:
+            if self.timer:
+                self.timer.cancel()
+            if not self.proc or self.proc.poll() is not None:
+                try:
+                    self.start()
+                except OSError:
+                    self.close()
+                    raise CaptureError("글자 인식을 시작하지 못했어요.")
+            req = base64.b64encode(f"{src}|{out}".encode("utf-8")) + b"\n"
+            try:
+                self.proc.stdin.write(req)
+                self.proc.stdin.flush()
+            except OSError:
+                self.close()
+                raise CaptureError("글자 인식을 시작하지 못했어요.")
+            line = self.read(OCR_TIMEOUT)
+            if line is None:
+                self.close()
+                raise CaptureError("글자 인식이 너무 오래 걸려서 멈췄어요.")
+            self.timer = threading.Timer(OCR_IDLE_CLOSE, self.close_idle)
+            self.timer.daemon = True
+            self.timer.start()
+            return int(line[2:] or 4)
+
+    def close_idle(self):
+        if self.lock.acquire(blocking=False):
+            try:
+                self.close()
+            finally:
+                self.lock.release()
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc and proc.poll() is None:
+            try:
+                proc.stdin.close()
+                proc.wait(2)
+            except (OSError, subprocess.TimeoutExpired):
+                proc.kill()
+
+
+WORKER = OcrWorker()
+_ocr_cache = OrderedDict()                       # 그림 내용 해시 -> 뽑은 글자
+
 
 def prepare(img):
     """작은 글자를 잘 읽게 키우고 가장자리에 여백을 줌."""
@@ -157,7 +295,23 @@ def prepare(img):
 
 
 def ocr(path):
-    """그림 파일에서 글자를 뽑음 (한 줄씩)."""
+    """그림 파일에서 글자를 뽑음 (한 줄씩). 같은 그림은 저장해 둔 결과를 바로 돌려줌."""
+    try:
+        with open(path, "rb") as f:
+            key = hashlib.sha1(f.read()).hexdigest()
+    except OSError:
+        raise CaptureError("캡처 파일을 열지 못했어요.")
+    if key in _ocr_cache:
+        _ocr_cache.move_to_end(key)
+        return _ocr_cache[key]
+    text = ocr_fresh(path)
+    _ocr_cache[key] = text
+    while len(_ocr_cache) > OCR_CACHE_SIZE:
+        _ocr_cache.popitem(last=False)
+    return text
+
+
+def ocr_fresh(path):
     work = tempfile.mkdtemp(prefix="petocr-")
     src, out = os.path.join(work, "in.png"), os.path.join(work, "out.txt")
     try:
@@ -166,21 +320,10 @@ def ocr(path):
                 prepare(im).save(src)
         except OSError:
             raise CaptureError("캡처 파일을 열지 못했어요.")
-        q = lambda p: p.replace("'", "''")
-        script = OCR_PS.replace("@IN@", q(src)).replace("@OUT@", q(out))
-        exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\WindowsPowerShell\v1.0\powershell.exe")
         try:
-            proc = shell.popen([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                                base64.b64encode(script.encode("utf-16-le")).decode()],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               creationflags=subprocess.CREATE_NO_WINDOW)
-        except OSError:
-            raise CaptureError("글자 인식을 시작하지 못했어요.")
-        try:
-            code = proc.wait(OCR_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            raise CaptureError("글자 인식이 너무 오래 걸려서 멈췄어요.")
+            code = WORKER.run(src, out)
+        except CaptureError:
+            code = ocr_once(src, out)                # 띄워 둔 PowerShell 이 안 되면 예전처럼 한 번만 띄움
         if code == 3:
             raise CaptureError("윈도우에 글자 인식 언어가 없어요. '설정 > 시간 및 언어 > 언어'에서 한국어의 광학 문자 인식을 설치해 주세요.")
         if code or not os.path.isfile(out):
@@ -192,6 +335,25 @@ def ocr(path):
             if os.path.exists(p):
                 os.remove(p)
         os.rmdir(work)
+
+
+def ocr_once(src, out):
+    """PowerShell 을 한 번 띄워 src 를 읽음 (띄워 둔 것이 안 될 때)."""
+    q = lambda p: p.replace("'", "''")
+    script = OCR_PS.replace("@IN@", q(src)).replace("@OUT@", q(out))
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    try:
+        proc = shell.popen([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                            base64.b64encode(script.encode("utf-16-le")).decode()],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError:
+        raise CaptureError("글자 인식을 시작하지 못했어요.")
+    try:
+        return proc.wait(OCR_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise CaptureError("글자 인식이 너무 오래 걸려서 멈췄어요.")
 
 
 # ---------------------------------------------------------------- 영역 선택 --

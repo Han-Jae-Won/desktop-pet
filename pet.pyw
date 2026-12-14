@@ -54,7 +54,7 @@ from winapi import (HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, all_mo
                     enum_windows, fullscreen_monitor, idle_seconds, monitor_info, user32)
 from config import AWAY_SECONDS, BREAK_COUNTS_SECONDS, HEALTH, ROLE_TIP_SECONDS, season_now  # noqa: E402
 from art import (CROWN, CROWN_PAL, HEART, HEART_PAL, NOTE, NOTE_PAL, SPR_H, STAR, STAR_PAL,  # noqa: E402
-                 TICK, build_fx_images, grid_image)
+                 SLOW_STEP, TICK, build_fx_images, grid_image, trim_char_cache)
 from toys import Ball  # noqa: E402
 from autostart import RESTART_FLAG, already_running, relaunch  # noqa: E402
 from app_tray import TrayMixin  # noqa: E402
@@ -93,6 +93,9 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.fullscreen = None            # 전체 화면 창이 있는 모니터 영역
         self.alerts = alerts.Alerts(self)  # 알림 팝업 (미루기 단추)
         self.frozen = False               # 바탕화면 더블클릭으로 멈춤
+        self.slow = False                 # 모두 쉬는 중: 틱을 느리게
+        self.dnd = False                  # Windows 방해 금지 중
+        self.llm_task = None              # 로컬 AI 에게 묻는 중
         self.desk = desktop.DesktopDoubleClick(lambda: self.tasks.put(self.toggle_freeze))
         if self.settings["desk_dblclick"]:
             self.desk.start()
@@ -327,6 +330,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.sec += 1
         if self.sec % 5 == 0:
             self.check_meeting()                        # 1. 회의 감지
+            self.check_dnd()                            # Windows 방해 금지
         self.pomo_tick()
         self.check_reminders()
         self.alerts.tick()                              # 전체 화면이 끝나면 기다리던 팝업
@@ -511,7 +515,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                 return
             if self.n % 5 == 0:
                 self.refresh_windows()
-            if self.n % 30 == 0:                # 1초마다: 전체 화면·자리 비움 확인
+            if self.n % 30 == 0 or (self.slow and self.n % 8 == 0):   # 1초마다: 전체 화면·자리 비움 확인
                 self.check_fullscreen()
                 self.check_away()
             if self.n % 70 == 0:                # 겹치는 순서: 공 < 펫
@@ -523,22 +527,31 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                     p.keep_on_top()
             if self.n % 1000 == 0:              # 30초마다 자동 저장
                 self.save()
+            if self.n % 2000 == 0:              # 1분쯤마다: 오래 안 쓴 변형 그림 비우기
+                for p in self.pets:
+                    p.trim_caches(300)
+                trim_char_cache(600)
             if self.n % 18000 == 0 and self.settings["season"] == "auto":
                 if season_now("auto") != self.hat_on:   # 달이 바뀌었으면 모자 반영
                     self.set_season("auto")
             if not self.away and not self.quiet() and random.random() < 1 / 1500:
                 self.start_chase()                              # 가끔 저절로 술래잡기
+            if (self.n % 300 == 150 and self.settings.get("icon_visit", True) and not self.away
+                    and not self.quiet() and not self.meeting and random.random() < 0.04):
+                self.icon_visit()                               # 가끔 바탕화면 아이콘 구경 (평균 4분쯤)
             if self.n % 20 == 0 and not self.quiet() and random.random() < 0.3:
                 # 공 근처 친구 부르기
                 for b in self.balls:
                     if not b.hidden:
                         self.call_ball_friends(b)
+            skip = SLOW_STEP - 1 if self.slow else 0     # 느린 틱: 건너뛴 시간만큼 셈을 당김
             if self.frozen:                     # 멈춤: 말풍선 시간만 흐름
                 for p in self.pets:
                     if not p.auto_hidden:
+                        p.skip_ticks(skip, bubble_only=True)
                         p.tick_bubble()
                         p.update_tag()
-                self.root.after(TICK, self.loop)
+                self.next_tick()
                 return
             for b in list(self.balls):
                 if not b.hidden:
@@ -546,6 +559,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             for p in list(self.pets):
                 if p.auto_hidden:
                     continue
+                p.skip_ticks(skip, bubble_only=p.frozen)
                 if p.frozen:                        # 이 친구만 얼음
                     p.tick_bubble()
                     p.update_tag()
@@ -558,7 +572,29 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                     self.battles.remove(bt)
         except Exception:
             traceback.print_exc()
-        self.root.after(TICK, self.loop)
+        self.next_tick()
+
+    def next_tick(self):
+        """다음 틱 예약. 모두 자거나 멈춰 있으면 느리게 (그림을 덜 그려 CPU 를 아낌)."""
+        try:
+            self.slow = self.settings.get("idle_slow", True) and self.all_resting()
+        except Exception:
+            self.slow = False
+        self.root.after(TICK * SLOW_STEP if self.slow else TICK, self.loop)
+
+    def all_resting(self):
+        """움직이는 것이 하나도 없음 (펫은 자거나 얼음, 공은 멈춤, 싸움 없음)."""
+        if self.battles:
+            return False
+        for b in self.balls:
+            if not b.hidden and (b.state in ("air", "drag") or b.vx):
+                return False
+        for p in self.pets:
+            if p.auto_hidden or p.frozen or self.frozen:
+                continue
+            if not p.resting():
+                return False
+        return True
 
     def quit(self):
         if not getattr(self, "no_save", False):      # 백업을 되살린 뒤 다시 시작할 땐 덮어쓰지 않음
