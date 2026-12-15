@@ -988,6 +988,8 @@ class Window:
             self.apply_size()
         if self.centered:
             center_on_primary(self.win)
+        import winmove                                # 모니터가 여럿이면 제목 표시줄 더블클릭 = 다음 모니터로
+        winmove.hook(self.win, self)
         self.win.focus_force()
 
     def apply_size(self):

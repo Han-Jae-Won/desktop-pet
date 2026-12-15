@@ -2091,6 +2091,8 @@ class ChatWindow(Window):
         self.size_job = None
         if not self.alive():
             return
+        if time.monotonic() - getattr(self, "moved_at", -9) < 2:
+            return                                     # 다른 모니터로 옮기느라 맞춰 줄인 크기는 기억하지 않음
         w, h = self.win.winfo_width(), self.win.winfo_height()
         s = self.app.settings
         if (w, h) != (s.get("chat_w"), s.get("chat_h")) and w >= 300 and h >= 280:
