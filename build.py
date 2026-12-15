@@ -29,5 +29,24 @@ args = [
 if os.path.isdir(CHARS):
     args += ["--add-data", f"{CHARS}{os.pathsep}chars"]
 args += ["--add-data", f"{os.path.join(HERE, 'NOTICE.md')}{os.pathsep}."]      # 앱의 '저작권 안내'
+OCR_MODELS = os.path.join(HERE, "ocr_models")            # 한국어 글자 읽기 모델 (RapidOCR)
+if os.path.isdir(OCR_MODELS):
+    import rapidocr  # noqa: E402
+    rp = os.path.dirname(rapidocr.__file__)
+    args += ["--add-data", f"{OCR_MODELS}{os.pathsep}ocr_models",
+             # RapidOCR 설정 파일과 글자 위치 찾기 모델만 (패키지에 든 다른 모델은 안 씀)
+             "--add-data", f"{os.path.join(rp, 'config.yaml')}{os.pathsep}rapidocr",
+             "--add-data", f"{os.path.join(rp, 'default_models.yaml')}{os.pathsep}rapidocr",
+             "--add-data", f"{os.path.join(rp, 'models', 'PP-OCRv6_det_small.onnx')}{os.pathsep}rapidocr/models",
+             "--hidden-import", "rapidocr.inference_engine.onnxruntime.main",
+             "--additional-hooks-dir", os.path.join(HERE, "pyi_hooks")]     # cv2 에서 ffmpeg DLL 빼기
+    # 안 쓰는 추론 엔진(onnxruntime 만 씀)과 다른 패키지를 따라 딸려 오는 큰 라이브러리
+    for mod in ("torch", "torchvision", "paddle", "tensorrt", "MNN", "openvino", "tensorflow",
+                "rapidocr.inference_engine.pytorch", "rapidocr.inference_engine.paddle",
+                "rapidocr.inference_engine.tensorrt", "rapidocr.inference_engine.mnn",
+                "rapidocr.inference_engine.openvino",
+                "scipy", "pandas", "matplotlib", "pyarrow", "numba", "llvmlite", "lxml", "IPython",
+                "sympy", "sklearn", "skimage", "jinja2", "pytest"):
+        args += ["--exclude-module", mod]
 subprocess.check_call(args + [os.path.join(HERE, "pet.pyw")])
 print("\n완료:", os.path.join(HERE, "dist", "DesktopPets.exe"))

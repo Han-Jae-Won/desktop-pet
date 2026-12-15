@@ -21,6 +21,7 @@
 
 ## 함께 쓰인 소프트웨어·정보
 Python, Tcl/Tk, Pillow, pystray(LGPL v3), PyInstaller 등 각 소프트웨어의 권리와 라이선스는 해당 저작자에게 있어요.
+글자 추출에는 RapidOCR(RapidAI, Apache-2.0)과 PaddleOCR 모델(PaddlePaddle, Apache-2.0), ONNX Runtime(Microsoft, MIT), OpenCV(Apache-2.0)를 써요.
 날씨 정보는 Open-Meteo.com(CC BY 4.0)에서 가져와요.
 
 이 안내는 비상업적으로 만들었다는 사실을 알리는 글이며, 다른 사람의 저작물을 쓸 수 있는 허락을 대신하지 않아요.

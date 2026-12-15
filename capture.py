@@ -14,9 +14,11 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import traceback
 import tkinter as tk
 from collections import OrderedDict
 from ctypes import wintypes as wt
@@ -311,7 +313,116 @@ def ocr(path):
     return text
 
 
+# ---------------------------------------------------------------- RapidOCR --
+# 한글 인식은 RapidOCR(github.com/RapidAI/RapidOCR, Apache-2.0: PaddleOCR 모델을 onnxruntime 으로)로.
+# 글자 위치 찾기는 패키지에 든 PP-OCRv6 small, 글자 읽기는 한국어 전용 PP-OCRv5 모델(ocr_models/, exe 에 같이 넣음).
+# 모델을 처음 쓸 때 한 번만 올려 두고 계속 씀. RapidOCR 이 없거나 실패하면 예전 Windows OCR 로.
+RAPID_REC = "korean_PP-OCRv5_rec_mobile.onnx"
+RAPID_MAX = 2560                                  # 이보다 큰 그림만 줄여서 읽음
+_rapid = None
+_rapid_failed = False
+_rapid_lock = threading.Lock()                    # 한 번에 하나만 (엔진 만들기와 읽기)
+
+
+def model_dir():
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "ocr_models")
+
+
+def rapid_engine():
+    """RapidOCR 엔진 (처음 한 번만 만듦). 쓸 수 없으면 None."""
+    global _rapid, _rapid_failed
+    if _rapid is not None or _rapid_failed:
+        return _rapid
+    with _rapid_lock:
+        if _rapid is None and not _rapid_failed:
+            _make_rapid()
+    return _rapid
+
+
+def warm_ocr():
+    """캡처를 시작할 때 뒤에서 엔진을 미리 올려 둠 (처음 한 번 2초쯤 걸려서)."""
+    if _rapid is None and not _rapid_failed:
+        threading.Thread(target=rapid_engine, daemon=True).start()
+
+
+def _make_rapid():
+    global _rapid, _rapid_failed
+    rec = os.path.join(model_dir(), RAPID_REC)
+    try:
+        if not os.path.isfile(rec):
+            raise FileNotFoundError(rec)
+        from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
+        _rapid = RapidOCR(params={
+            "Rec.model_path": rec, "Rec.lang_type": LangRec.KOREAN,
+            "Rec.ocr_version": OCRVersion.PPOCRV5, "Rec.model_type": ModelType.MOBILE,
+            "Global.use_cls": False,                  # 화면 캡처는 거꾸로 된 글자가 거의 없음 (빠르게)
+            # 기본값(짧은 변을 736px 까지 늘림)은 작은 캡처를 크게 키워서 느림. 그대로 읽고 큰 것만 줄임
+            # (1280 까지 줄이면 4K 전체 화면의 글자를 거의 놓침: 2560 은 4K 한 화면 14초쯤)
+            "Det.limit_type": "max", "Det.limit_side_len": RAPID_MAX, "Global.max_side_len": RAPID_MAX,
+            "Global.log_level": "error"})
+    except Exception:
+        _rapid_failed = True
+        _rapid = None
+        traceback.print_exc()                         # exe 에서는 error.log 로 (Windows OCR 로 넘어감)
+
+
+def join_lines(boxes, texts):
+    """글자 상자들을 위 -> 아래 줄로 묶고, 줄 안에서는 왼쪽 -> 오른쪽으로 이어 붙임."""
+    items = []
+    for box, t in zip(boxes, texts):
+        t = (t or "").strip()
+        if not t:
+            continue
+        ys, xs = [p[1] for p in box], [p[0] for p in box]
+        items.append((min(ys), max(ys), min(xs), t))
+    items.sort(key=lambda it: (it[0] + it[1]) / 2)
+    lines = []                                        # [위, 아래, [(x, 글자)]]
+    for top, bot, x, t in items:
+        mid = (top + bot) / 2
+        if lines and lines[-1][0] <= mid <= lines[-1][1]:
+            ln = lines[-1]
+            ln[0], ln[1] = min(ln[0], top), max(ln[1], bot)
+            ln[2].append((x, t))
+        else:
+            lines.append([top, bot, [(x, t)]])
+    return "\n".join(" ".join(t for _, t in sorted(ln[2])) for ln in lines)
+
+
+def ocr_rapid(path):
+    """RapidOCR 로 읽은 글자. 엔진을 쓸 수 없으면 None (그러면 Windows OCR)."""
+    eng = rapid_engine()
+    if eng is None:
+        return None
+    try:
+        with Image.open(path) as im:
+            img = im.convert("RGB")
+    except OSError:
+        raise CaptureError("캡처 파일을 열지 못했어요.")
+    if min(img.size) < 8:
+        return ""
+    img = ImageOps.expand(img, border=16, fill=img.getpixel((0, 0)))   # 가장자리에 붙은 글자도 찾게
+    import numpy as np
+    try:
+        with _rapid_lock:
+            res = eng(np.asarray(img)[:, :, ::-1].copy())             # RapidOCR 은 BGR
+    except Exception:
+        traceback.print_exc()
+        return None
+    if res is None or res.boxes is None or res.txts is None:
+        return ""
+    return join_lines(res.boxes.tolist(), res.txts).strip()
+
+
 def ocr_fresh(path):
+    text = ocr_rapid(path)
+    if text is not None:
+        return text
+    return ocr_windows(path)
+
+
+def ocr_windows(path):
+    """Windows 내장 OCR (RapidOCR 을 쓸 수 없을 때)."""
     work = tempfile.mkdtemp(prefix="petocr-")
     src, out = os.path.join(work, "in.png"), os.path.join(work, "out.txt")
     try:

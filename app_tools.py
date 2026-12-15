@@ -213,6 +213,7 @@ class ToolsMixin:
         if self.capturing:
             return "이미 캡처하는 중이에요."
         self.capturing = True
+        cap.warm_ocr()                                # 글자 뽑기를 할지 몰라 OCR 엔진을 미리 올려 둠
         was_visible = self.visible
         if was_visible:
             self.set_visible(False)
@@ -278,6 +279,7 @@ class ToolsMixin:
         def finish(task, result, why):
             self.ocr_task = None
             callback(result, why)
+        cap.warm_ocr()
         self.ocr_task = net.Task("텍스트 추출", lambda stop: cap.ocr(path),
                                  lambda task, result, why: self.tasks.put(lambda: finish(task, result, why)))
         return "글자를 뽑는 중이에요…"

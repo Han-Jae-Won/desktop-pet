@@ -9,7 +9,7 @@
 
 ## 실행
 ```powershell
-pip install pystray pillow numpy
+pip install pystray pillow numpy rapidocr
 pythonw pet.pyw
 ```
 
@@ -33,7 +33,7 @@ python build.py          # -> dist\DesktopPets.exe
 | `shell.py` | bash 명령·`.sh` 스크립트 실행 (Git for Windows 필요) |
 | `fun.py` | 빠른 타이머·물·스트레칭·클립보드·날씨·시간 반응 |
 | `phrases.py` | 명언·영어 회화·책 제목 등록과 보여 주기 |
-| `capture.py` | 화면 캡처·PDF·글자 추출(OCR, PowerShell 하나를 띄워 두고 다시 씀) |
+| `capture.py` | 화면 캡처·PDF·글자 추출(OCR: RapidOCR + 한국어 모델, 안 되면 Windows OCR) |
 | `winmove.py` | 보조 창 제목 표시줄 더블클릭 = 다음 모니터로 |
 | `export.py` · `llm.py` · `desk_icons.py` | 캘린더(.ics)·Markdown 내보내기 · 로컬 AI(Ollama·LM Studio) · 바탕화면 아이콘 위치 읽기 |
 | `net.py` | 구글 검색·웹 크롤링·뉴스 (인터넷 사용) |
@@ -85,7 +85,8 @@ python build.py          # -> dist\DesktopPets.exe
 - **뉴스 담당**: `오늘 뉴스`, `뉴스: 반도체` → 구글 뉴스 제목을 보여 주고 `1번 열어줘`로 기사를 열어요 (개인적·비상업적 용도).
 - **캡처 담당**: `캡처`라고 하면 화면에서 영역을 끌어 골라요 (`전체 화면 캡처`도 돼요). `PDF로 만들어줘`, `모두 PDF로 만들어줘`,
   `텍스트 추출`로 PDF와 글자로 바꿔요. 트레이나 펫 메뉴 **화면 캡처**, 캡처 창에서도 할 수 있어요.
-  `%LOCALAPPDATA%\DesktopPets\captures` 에 저장하고, 글자는 윈도우 내장 OCR로 인터넷 없이 뽑아요 (틀린 곳이 있을 수 있어요).
+  `%LOCALAPPDATA%\DesktopPets\captures` 에 저장하고, 글자는 [RapidOCR](https://github.com/RapidAI/RapidOCR)(PaddleOCR 한국어 모델)로 인터넷 없이 뽑아요 (틀린 곳이 있을 수 있어요).
+  작은 한글도 잘 읽고, RapidOCR 을 쓸 수 없으면 윈도우 내장 OCR로 읽어요. 한국어 모델은 `ocr_models/`에 있고 exe 에 같이 들어가요.
   뽑은 글자는 바로 복사돼요(끌 수 있음). 캡처 창의 **표시하기**로 펜·네모·화살표·형광펜을 그려 새 캡처로 저장해요 (원본은 그대로).
 - **빠른 타이머**: `라면 3분`, `10분 타이머`, `1시간 30분 타이머` → 펫이 남은 시간 팻말을 들고 다니다 끝나면 소리와 함께 알려요
   (최대 5개, `타이머 목록`, `타이머 취소`). 슈퍼 비서나 뽀모도로 담당에게 말하거나 메뉴 **물 · 스트레칭 · 타이머**에서 골라요.
@@ -159,7 +160,7 @@ python build.py          # -> dist\DesktopPets.exe
   트레이 **설정 > 모두 잘 때 천천히 그리기**에서 꺼요.
 - 바탕화면 더블클릭 감지는 마우스를 쓰는 동안만 10ms 마다 보고, 2초 넘게 가만히 있으면 50ms, 30초 넘으면 100ms 마다 봐요.
 - 곡예·특기용으로 돌리고 늘인 그림은 개수에 한도가 있고, 5분 동안 안 쓰면 비워요.
-- 글자 추출(OCR)은 PowerShell 을 한 번 띄워 두고 다시 써서 두 번째부터 빨라요 (5분 안 쓰면 닫음). 같은 그림을 다시 읽으면 바로 대답해요.
+- 글자 추출(OCR) 엔진은 캡처를 시작할 때 뒤에서 미리 올려 두고 계속 써요 (한 장에 1~4초). 같은 그림을 다시 읽으면 바로 대답해요.
 
 ## 기록 백업
 하루 한 번 기록 파일(`*.json`)을 `%LOCALAPPDATA%\DesktopPets\backups` 에 zip으로 백업해요 (자동은 최근 7개).
