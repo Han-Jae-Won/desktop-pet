@@ -796,38 +796,128 @@ def export_csv(stats):
 
 
 # ---------------------------------------------------------------- 단축키 ---
-MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, WM_HOTKEY, WM_QUIT = 0x1, 0x2, 0x4000, 0x312, 0x12
-HOTKEYS = [("C", "슈퍼 비서와 대화"), ("P", "뽀모도로 시작 / 일시정지"), ("R", "할 일 알림 추가"),
-           ("H", "친구들 숨기기 / 보이기"), ("L", "할 일 목록"), ("S", "집중 통계"), ("M", "빠른 메모"),
-           ("W", "출근 세트 열기"), ("Space", "빠른 실행 · 명령 팔레트"), ("V", "클립보드 기록"),
-           ("T", "오늘 일정 (타임박싱)"), ("K", "단축키 한눈에 보기")]
-HOTKEY_VK = {"Space": 0x20}
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
+WM_HOTKEY, WM_QUIT = 0x312, 0x12
+
+HOTKEY_DEFS = [
+    ("chat", "Ctrl+Alt+C", "슈퍼 비서와 대화"),
+    ("pomo", "Ctrl+Alt+P", "뽀모도로 시작 / 일시정지"),
+    ("reminder", "Ctrl+Alt+R", "할 일 알림 추가"),
+    ("visible", "Ctrl+Alt+H", "친구들 숨기기 / 보이기"),
+    ("freeze", "Ctrl+Alt+F", "펫 동작 시작 / 정지 (얼음)"),
+    ("capture", "Ctrl+Alt+X", "화면 캡처 (영역 선택)"),
+    ("todo", "Ctrl+Alt+L", "할 일 목록"),
+    ("stats", "Ctrl+Alt+S", "집중 통계"),
+    ("memo", "Ctrl+Alt+M", "빠른 메모"),
+    ("workset", "Ctrl+Alt+W", "출근 세트 열기"),
+    ("launcher", "Ctrl+Alt+Space", "빠른 실행 · 명령 팔레트"),
+    ("clip", "Ctrl+Alt+V", "클립보드 기록"),
+    ("timebox", "Ctrl+Alt+T", "오늘 일정 (타임박싱)"),
+    ("shortcuts", "Ctrl+Alt+K", "단축키 한눈에 보기"),
+]
+DEFAULT_HOTKEY_MAP = {aid: combo for aid, combo, _ in HOTKEY_DEFS}
+HOTKEYS = [(combo.rsplit("+", 1)[-1], desc) for _, combo, desc in HOTKEY_DEFS]
+HOTKEY_VK = {
+    "Space": 0x20, "Tab": 0x09, "Enter": 0x0D, "Insert": 0x2D, "Delete": 0x2E,
+    "Home": 0x24, "End": 0x23, "PageUp": 0x21, "PageDown": 0x22,
+    "Up": 0x26, "Down": 0x28, "Left": 0x25, "Right": 0x27, "PrintScreen": 0x2C,
+    **{f"F{i}": 0x6F + i for i in range(1, 13)},
+}
+_MOD_ALIASES = {
+    "ctrl": ("Ctrl", MOD_CONTROL), "control": ("Ctrl", MOD_CONTROL),
+    "alt": ("Alt", MOD_ALT),
+    "shift": ("Shift", MOD_SHIFT),
+    "win": ("Win", MOD_WIN), "super": ("Win", MOD_WIN),
+}
+_KEY_ALIASES = {k.lower(): k for k in HOTKEY_VK}
+_KEY_ALIASES.update({"return": "Enter", "prior": "PageUp", "next": "PageDown",
+                     "print": "PrintScreen", "snapshot": "PrintScreen", "prtsc": "PrintScreen"})
+
+
+def parse_hotkey(combo):
+    """'Ctrl+Alt+X' -> (mod_mask, vk_code, 정규화 문자열). 빈 문자열이면 None, 잘못되면 ValueError."""
+    s = (combo or "").strip()
+    if not s:
+        return None
+    parts = [p.strip() for p in s.split("+") if p.strip()]
+    mods, mod_mask, key_name = [], 0, None
+    for p in parts:
+        low = p.lower()
+        if low in _MOD_ALIASES:
+            canon, bit = _MOD_ALIASES[low]
+            if not (mod_mask & bit):
+                mod_mask |= bit
+                mods.append(canon)
+        elif key_name is None:
+            if len(p) == 1 and p.isalnum() and p.isascii():
+                key_name = p.upper()
+            elif low in _KEY_ALIASES:
+                key_name = _KEY_ALIASES[low]
+            else:
+                raise ValueError(f"지원하지 않는 키예요: {p}")
+        else:
+            raise ValueError(f"키는 하나만 지정할 수 있어요: {combo}")
+    if not key_name:
+        raise ValueError("보조키 외에 키를 하나 눌러 주세요.")
+    if not mod_mask:
+        raise ValueError("Ctrl, Alt, Shift 중 하나 이상과 함께 지정해 주세요.")
+    vk = HOTKEY_VK.get(key_name, ord(key_name[0]))
+    ordered = [m for m in ("Ctrl", "Alt", "Shift", "Win") if m in mods]
+    return mod_mask, vk, "+".join(ordered + [key_name])
+
+
+def resolve_hotkeys(custom=None):
+    """기본 단축키와 사용자 설정을 합쳐 {action_id: 정규화 문자열 또는 ''} 돌려줌."""
+    custom = custom if isinstance(custom, dict) else {}
+    out = {}
+    for aid, default_combo, _ in HOTKEY_DEFS:
+        raw = custom.get(aid, default_combo)
+        if raw == "":
+            out[aid] = ""
+            continue
+        try:
+            parsed = parse_hotkey(raw)
+            out[aid] = parsed[2] if parsed else ""
+        except ValueError:
+            out[aid] = default_combo
+    return out
 
 
 class Hotkeys(threading.Thread):
-    """Ctrl+Alt+글자 단축키. 눌리면 post(글자)를 부름 (tk 스레드로 넘기는 건 호출한 쪽 몫)."""
+    """사용자 지정 전역 단축키. 눌리면 post(action_id)를 부름 (tk 스레드로 넘기는 건 호출한 쪽 몫)."""
 
-    def __init__(self, post):
+    def __init__(self, post, bindings=None):
         super().__init__(daemon=True)
         self.post = post
+        self.bindings = resolve_hotkeys(bindings)
         self.tid = None
-        self.failed = []                  # 다른 프로그램이 이미 쓰고 있어 등록 못 한 글자
+        self.failed = []                  # 다른 프로그램이 이미 쓰고 있어 등록 못 한 action_id
         self.ready = threading.Event()
 
     def run(self):
         self.tid = _k32.GetCurrentThreadId()
-        ok = []
-        for i, (key, _) in enumerate(HOTKEYS, start=1):
-            vk = HOTKEY_VK.get(key, ord(key[0]))
-            if _user32.RegisterHotKey(None, i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, vk):
-                ok.append(i)
+        ok = {}
+        for i, (aid, _, _) in enumerate(HOTKEY_DEFS, start=1):
+            combo = self.bindings.get(aid, "")
+            if not combo:
+                continue
+            try:
+                parsed = parse_hotkey(combo)
+            except ValueError:
+                self.failed.append(aid)
+                continue
+            if not parsed:
+                continue
+            mod_mask, vk, _ = parsed
+            if _user32.RegisterHotKey(None, i, mod_mask | MOD_NOREPEAT, vk):
+                ok[i] = aid
             else:
-                self.failed.append(key)
+                self.failed.append(aid)
         self.ready.set()
         msg = wt.MSG()
         while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == WM_HOTKEY and 1 <= msg.wParam <= len(HOTKEYS):
-                self.post(HOTKEYS[msg.wParam - 1][0])
+            if msg.message == WM_HOTKEY and msg.wParam in ok:
+                self.post(ok[msg.wParam])
         for i in ok:
             _user32.UnregisterHotKey(None, i)
 
@@ -943,6 +1033,21 @@ class TodoList:
         self.items.append(item)
         self.save()
         return item
+
+    def update(self, tid, text, due=..., star=None):
+        """할 일 내용(·마감일·중요도)을 수정. 성공하면 항목, 아니면 None."""
+        i = self.get(tid)
+        clean = " ".join((text or "").split())[:120]
+        if not i or not clean:
+            return None
+        i["text"] = clean
+        if due is not ...:
+            i["due"] = due
+            i["warned"] = ""
+        if star is not None:
+            i["star"] = max(0, min(3, int(star)))
+        self.save()
+        return i
 
     def delete(self, tid):
         self.items = [i for i in self.items if i["id"] != tid]
@@ -1101,7 +1206,7 @@ class TodoWindow(Window):
         self.entry.pack(side="left", fill="x", expand=True, ipady=3)
         self.entry.bind("<Return>", lambda e: self.add())
         tk.Button(top, text="추가", font=FONT, width=6, command=self.add).pack(side="left", padx=(6, 0))
-        tk.Label(w, text="▶ 그 일로 뽀모도로 집중 · ☆ 중요도 · 마감 = 마감일 (급하고 중요한 순서로 정렬)",
+        tk.Label(w, text="▶ 뽀모도로 집중 · ✎ 수정 · ☆ 중요도 · 마감 = 마감일 (급하고 중요한 순서로 정렬)",
                  font=SMALL, fg="#777777").pack(anchor="w", padx=12)
         box = tk.Frame(w, padx=12, pady=6)
         box.pack(fill="both", expand=True)
@@ -1142,8 +1247,10 @@ class TodoWindow(Window):
             tk.Label(self.rows, text="아직 할 일이 없어요. 위에 적고 Enter!", font=FONT,
                      fg="#888888").pack(anchor="w", pady=10)
         focus_id = self.app.pomo_task if self.app.pomo_phase == "focus" else None
+        import theme
+        pal = theme.palette(self.is_dark())
         for it in items:
-            row = tk.Frame(self.rows, pady=1)
+            row = tk.Frame(self.rows, pady=1, bg=pal["bg"])
             row.pack(fill="x")
             var = tk.BooleanVar(value=it["done"])
             extra = []
@@ -1154,29 +1261,47 @@ class TodoWindow(Window):
             label = it["text"] + (f"   ({' · '.join(extra)})" if extra else "")
             if it["id"] == focus_id:
                 label = "[집중 중] " + label
+            fg = pal["muted"] if it["done"] else ("#c0392b" if it["id"] == focus_id else pal["fg"])
             cb = tk.Checkbutton(row, text=label, variable=var, font=FONT, anchor="w",
-                                justify="left", wraplength=260,
-                                fg="#999999" if it["done"] else ("#c0392b" if it["id"] == focus_id
-                                                                 else "#222222"),
+                                justify="left", wraplength=240, bg=pal["bg"], fg=fg,
+                                activebackground=pal["bg"], activeforeground=fg,
+                                selectcolor=pal["entry_bg"] if self.is_dark() else pal["surface"],
                                 command=lambda i=it["id"], v=var: self.app.todo_set_done(i, v.get()))
             if it["done"]:
                 cb.configure(font=("Malgun Gothic", 10, "overstrike"))
             cb.pack(side="left", fill="x", expand=True)
-            tk.Button(row, text="✕", font=SMALL, width=2, relief="flat", fg="#999999",
-                      command=lambda i=it["id"]: self.app.todo_delete(i)).pack(side="right")
+            tk.Button(row, text="✕", font=SMALL, width=2, relief="flat", bg=pal["bg"], fg=pal["muted"],
+                      cursor="hand2", command=lambda i=it["id"]: self.app.todo_delete(i)).pack(side="right")
+            tk.Button(row, text="✎", font=SMALL, width=2, relief="flat", bg=pal["bg"], fg=pal["accent"],
+                      cursor="hand2", command=lambda i=it["id"]: self.edit_todo(i)).pack(side="right")
             if not it["done"]:
-                tk.Button(row, text="▶", font=SMALL, width=2, relief="flat", fg="#e0533f",
-                          command=lambda i=it["id"]: self.app.todo_focus(i)).pack(side="right")
+                tk.Button(row, text="▶", font=SMALL, width=2, relief="flat", bg=pal["bg"], fg="#e0533f",
+                          cursor="hand2", command=lambda i=it["id"]: self.app.todo_focus(i)).pack(side="right")
                 label, color = due_label(it.get("due"))
-                tk.Button(row, text=label or "마감", font=SMALL, relief="flat", fg=color or "#999999",
+                tk.Button(row, text=label or "마감", font=SMALL, relief="flat", bg=pal["bg"],
+                          fg=color or pal["muted"], cursor="hand2",
                           command=lambda i=it["id"]: self.ask_due(i)).pack(side="right")
                 star = it.get("star", 0)
-                tk.Button(row, text="★" * star if star else "☆", font=SMALL, relief="flat",
-                          fg="#f2a900" if star else "#bbbbbb",
+                tk.Button(row, text="★" * star if star else "☆", font=SMALL, relief="flat", bg=pal["bg"],
+                          fg="#f2a900" if star else pal["muted"], cursor="hand2",
                           command=lambda i=it["id"]: self.app.todo_star(i)).pack(side="right")
         left = len(self.app.todos.pending())
         done = len(self.app.todos.items) - left
         self.footer.config(text=f"남은 일 {left}개 · 오늘 완료 {done}개 · 완료한 일은 내일 정리돼요")
+
+    def edit_todo(self, tid):
+        it = self.app.todos.get(tid)
+        if not it:
+            return
+        editors = getattr(self, "editors", None)
+        if editors is None:
+            editors = self.editors = {}
+        w = editors.get(tid)
+        if w and w.alive():
+            w.show()
+            w.text_e.focus_set()
+        else:
+            editors[tid] = TodoEditWindow(self.app, it)
 
     def ask_due(self, tid):
         from tkinter import simpledialog
@@ -1191,6 +1316,76 @@ class TodoWindow(Window):
             messagebox.showinfo("마감일", f"'{text}'를 날짜로 알아볼 수 없어요.", parent=self.win)
             return
         self.app.todo_set_due(tid, text)
+
+
+class TodoEditWindow(Window):
+    """할 일 목록에서 ✎ 버튼을 누르면 열리는 수정 창 (내용·마감일·중요도)."""
+    title = "할 일 수정"
+
+    def __init__(self, app, item):
+        self.item = item
+        self.tid = item["id"]
+        self.orig_text = item["text"]
+        self.orig_due = item.get("due") or ""
+        self.orig_star = int(item.get("star", 0))
+        super().__init__(app)
+        self.text_e.focus_set()
+        self.text_e.icursor("end")
+
+    def build(self):
+        w = self.win
+        w.resizable(False, False)
+        body = tk.Frame(w, padx=16, pady=14)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text="할 일 내용", font=FONT).grid(row=0, column=0, sticky="w")
+        self.text_var = tk.StringVar(value=self.orig_text)
+        self.text_e = tk.Entry(body, textvariable=self.text_var, font=FONT, width=38)
+        self.text_e.grid(row=0, column=1, sticky="we", padx=(8, 0), pady=2)
+        tk.Label(body, text="마감일", font=FONT).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.due_var = tk.StringVar(value=self.orig_due)
+        tk.Entry(body, textvariable=self.due_var, font=FONT, width=22).grid(
+            row=1, column=1, sticky="w", padx=(8, 0), pady=(8, 2))
+        tk.Label(body, text="비우면 마감 없음 · 예: 오늘, 내일, 금요일, 3일 후, 2026-12-20",
+                 font=SMALL, fg="#777777").grid(row=2, column=1, sticky="w", padx=(8, 0))
+        tk.Label(body, text="중요도", font=FONT).grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.star_var = tk.IntVar(value=self.orig_star)
+        stars = tk.Frame(body)
+        stars.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
+        for val, lb in ((0, "없음"), (1, "★"), (2, "★★"), (3, "★★★")):
+            tk.Radiobutton(stars, text=lb, value=val, variable=self.star_var, font=FONT).pack(side="left", padx=(0, 6))
+        self.msg = tk.Label(body, text=" ", font=SMALL, fg="#c62828")
+        self.msg.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        bar = tk.Frame(body)
+        bar.grid(row=5, column=0, columnspan=2, sticky="e", pady=(6, 0))
+        tk.Button(bar, text="저장", font=FONT, width=7, cursor="hand2", command=self.save).pack(side="left", padx=4)
+        tk.Button(bar, text="취소", font=FONT, width=7, cursor="hand2", command=self.close_if_safe).pack(side="left")
+        w.bind("<Return>", lambda e: self.save())
+
+    def has_unsaved(self):
+        return (self.text_var.get().strip() != self.orig_text.strip()
+                or self.due_var.get().strip() != self.orig_due.strip()
+                or int(self.star_var.get()) != self.orig_star)
+
+    def save(self):
+        text = self.text_var.get().strip()
+        if not text:
+            self.msg.config(text="할 일 내용을 적어 주세요.")
+            return
+        if len(text) > 120:
+            self.msg.config(text=f"할 일은 120자까지 적을 수 있어요. (지금 {len(text)}자)")
+            return
+        due_raw = self.due_var.get().strip()
+        if not due_raw:
+            due = None
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_raw):
+            due = due_raw
+        else:
+            due = parse_due(due_raw)
+            if not due:
+                self.msg.config(text=f"'{due_raw}'를 날짜로 알아볼 수 없어요.")
+                return
+        self.app.todo_update(self.tid, text, due=due, star=int(self.star_var.get()))
+        self.close()
 
 
 # ---------------------------------------------------------------- 통계 창 --
@@ -1539,6 +1734,9 @@ class MemoEditWindow(Window):
         if text != self.original.strip():
             self.app.memo_update(self.memo, text)
 
+    def close_if_safe(self):
+        self.close()
+
     def close(self):
         """저장하지 않은 내용이 있으면 물어보고 닫음."""
         from tkinter import messagebox
@@ -1678,31 +1876,36 @@ class MemoListWindow(Window):
         if not found:
             tk.Label(self.rows, text=f"'{query}' 검색 결과가 없어요" if query else "메모가 없어요",
                      font=FONT, fg="#888888").pack(anchor="w", pady=10)
+        import theme
+        pal = theme.palette(self.is_dark())
         for i, m in found[:self.MAX_ROWS]:
-            row = tk.Frame(self.rows, pady=3)
+            row = tk.Frame(self.rows, pady=3, bg=pal["bg"])
             row.pack(fill="x")
             when = time.strftime("%m/%d %H:%M", time.localtime(m["created"]))
-            date = tk.Label(row, text=when, font=SMALL, fg="#999999", width=11, anchor="nw")
+            date = tk.Label(row, text=when, font=SMALL, bg=pal["bg"], fg=pal["muted"], width=11, anchor="nw")
             date.pack(side="left")
-            tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999",
+            tk.Button(row, text="✕", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["muted"], cursor="hand2",
                       command=lambda i=i: self.app.memo_delete(i)).pack(side="right")
-            tk.Button(row, text="복사", font=SMALL, relief="flat",
+            tk.Button(row, text="복사", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["fg"], cursor="hand2",
                       command=lambda t=m["text"]: self.copy(t)).pack(side="right")
-            tk.Button(row, text="할 일로", font=SMALL, relief="flat", fg="#6d5ba8",
+            tk.Button(row, text="수정", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["accent"], cursor="hand2",
+                      command=lambda m=m: self.edit(m)).pack(side="right")
+            tk.Button(row, text="할 일로", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["chat_name"], cursor="hand2",
                       command=lambda i=i: self.app.memo_to_todo(i)).pack(side="right")
             pinned = bool(m.get("pinned"))
-            tk.Button(row, text="📌" if pinned else "고정", font=SMALL, relief="flat",
-                      fg="#c05000" if pinned else "#999999",
+            tk.Button(row, text="📌" if pinned else "고정", font=SMALL, relief="flat", bg=pal["bg"],
+                      fg="#c05000" if pinned else pal["muted"], cursor="hand2",
                       command=lambda m=m: self.pin(m)).pack(side="right")
+            pin_bg = pal["sugg_bg"] if pinned else pal["bg"]
             label = tk.Label(row, text=m["text"], font=FONT, anchor="w", justify="left",
-                             wraplength=self.wrap_width(), bg="#fff6e0" if pinned else None)
+                             wraplength=self.wrap_width(), bg=pin_bg, fg=pal["fg"])
             label.pack(side="left", fill="x", expand=True)
             self.labels.append(label)
             for part in (row, date, label):      # 글·날짜·빈 곳 어디를 눌러도 수정
                 part.configure(cursor="hand2")
                 part.bind("<Button-1>", lambda e, m=m: self.edit(m))
-            label.bind("<Enter>", lambda e, lb=label: lb.configure(fg="#2b6cb0"))
-            label.bind("<Leave>", lambda e, lb=label: lb.configure(fg="black"))
+            label.bind("<Enter>", lambda e, lb=label, c=pal["accent"]: lb.configure(fg=c))
+            label.bind("<Leave>", lambda e, lb=label, c=pal["fg"]: lb.configure(fg=c))
 
     def copy(self, text):
         self.win.clipboard_clear()
@@ -1924,12 +2127,15 @@ class SettingsWindow(Window):
         check(row(t1), "todo_sign", "다음 할 일 팻말 들고 다니기")
         check(row(t1), "track_apps", "앱 사용 시간 기록 (이름만)")
         f = row(t1)
-        check(f, "hotkeys", "전역 단축키 사용 (Ctrl+Alt+C/P/R/H/L/S/M/W/T/V/K/Space)")
+        check(f, "hotkeys", "전역 단축키 사용")
+        tk.Button(f, text="단축키 지정...", font=SMALL, cursor="hand2", bg="#eef4ff",
+                  command=lambda: self.app.open_window("hotkeys")).pack(side="left", padx=(8, 4))
         tk.Button(f, text="단축키 보기", font=SMALL, cursor="hand2",
-                  command=lambda: self.app.open_window("shortcuts")).pack(side="left", padx=(8, 0))
+                  command=lambda: self.app.open_window("shortcuts")).pack(side="left")
         fails = self.app.hotkeys.failed if self.app.hotkeys else []
         if fails:
-            note(t1, "다른 프로그램이 이미 쓰는 중: Ctrl+Alt+" + ", ".join(fails))
+            binds = self.app.hotkey_bindings() if hasattr(self.app, "hotkey_bindings") else resolve_hotkeys()
+            note(t1, "다른 프로그램이 이미 쓰는 중: " + ", ".join(binds.get(fid, fid) for fid in fails))
 
         # ===== 2. 건강 · 리듬 =====
         t2 = make_tab("건강 · 리듬")

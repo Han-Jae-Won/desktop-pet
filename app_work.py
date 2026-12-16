@@ -138,6 +138,12 @@ class WorkMixin:
             p.say(f"할 일 추가: {it['text']}", 80)
         self.after_todo_change()
 
+    def todo_update(self, tid, text, due=..., star=None):
+        it = self.todos.update(tid, text, due=due, star=star)
+        if it:
+            self.after_todo_change()
+        return it
+
     def todo_set_done(self, tid, done):
         it = self.todos.set_done(tid, done)
         if it and done:

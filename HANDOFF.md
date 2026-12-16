@@ -40,7 +40,7 @@ desktop_pet/
 ├── chat_data.py        177줄  ROLES, HELP, NOUNS, VOCAB, SUPER 등 정적 챗봇 데이터
 ├── chat_ui.py          375줄  대화 창 UI (ChatWindow: 툴바, 실행 상태/중지 바, 자동완성, 복사·시각, 다크 모드)
 ├── theme.py            182줄  공통 UI 테마 (라이트/Windows 다크 모드 자동 감지, DWM 다크 타이틀바, ttk 스타일)
-├── ui_guides.py        125줄  단축키 치트시트(ShortcutWindow, Ctrl+Alt+K) 및 첫 실행 웰컴 가이드(WelcomeWindow)
+├── ui_guides.py        255줄  단축키 치트시트(ShortcutWindow), 단축키 지정 창(HotkeyConfigWindow), 첫 실행 웰컴 가이드(WelcomeWindow)
 ├── extras.py           928줄  타임박싱, 습관, 회의록, 출근 세트, 빠른 실행(Launcher), 클립보드 기록, 다운로드 정리
 ├── capture.py          866줄  영역 캡처, 주석 표시, 캡처 창, PDF 만들기, RapidOCR + WinRT OCR, 이미지 복사
 ├── programs.py         448줄  프로그램·.sh·.ps1·쉘 명령(bash/PowerShell/cmd) 등록 저장소와 창

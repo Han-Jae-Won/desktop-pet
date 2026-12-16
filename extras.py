@@ -591,6 +591,8 @@ def app_commands(app):
         ("⚡ 출근 세트 열기", "cmd:workset", "업무 시작 workset", False, app.open_workset),
         ("⚡ 단축키 한눈에 보기", "cmd:shortcuts", "도움말 키보드 치트시트", False,
          lambda: app.open_window("shortcuts")),
+        ("⚡ 단축키 지정 (커스터마이징)", "cmd:hotkeys", "단축키 변경 설정 키바인딩 hotkey", False,
+         lambda: app.open_window("hotkeys")),
         ("⚡ 펫 보이기 / 숨기기", "cmd:visible", "숨김 토글 hide", False, app.toggle_visible),
         ("⚡ 펫 멈추기 / 다시 움직이기 (얼음)", "cmd:freeze", "얼음 정지 freeze", False, app.toggle_freeze),
         ("⚡ 테마 전환 (라이트 / 다크 / 자동)", "cmd:theme", "다크모드 밝게 어둡게 theme", False,

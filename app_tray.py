@@ -34,14 +34,18 @@ class TrayMixin:
                                    checked=lambda i, g=gid: self.settings["char_group"] == g)
                   for gid, label in self.group_choices()]
 
+        def hk(aid):
+            c = self.hotkey_label(aid)
+            return f"  ({c})" if c else ""
+
         menu = pystray.Menu(
             pystray.MenuItem(lambda i: self.meeting_label() + (" — 친구들 숨김" if self.meeting_hide()
                                                                else " — 조용히"),
                              None, enabled=False, visible=lambda i: self.meeting),
             pystray.MenuItem("보이기", act(self.toggle_visible),
                              checked=lambda i: self.visible, default=True),
-            pystray.MenuItem("슈퍼 비서와 대화...  (Ctrl+Alt+C)", act(self.open_super_chat)),
-            pystray.MenuItem("빠른 실행 · 명령 팔레트...  (Ctrl+Alt+Space)",
+            pystray.MenuItem(lambda i: "슈퍼 비서와 대화..." + hk("chat"), act(self.open_super_chat)),
+            pystray.MenuItem(lambda i: "빠른 실행 · 명령 팔레트..." + hk("launcher"),
                              act(lambda: self.open_window("launcher"))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("캐릭터 · 놀기", pystray.Menu(
@@ -69,9 +73,9 @@ class TrayMixin:
                 pystray.MenuItem("모두 쉬게 하기", act(self.clear_pets)),
             )),
             pystray.MenuItem("할 일 · 메모 · 알림", pystray.Menu(
-                pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)  Ctrl+Alt+L",
+                pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)" + hk("todo"),
                                  act(lambda: self.open_window("todo"))),
-                pystray.MenuItem("빠른 메모...  (Ctrl+Alt+M)", act(lambda: self.open_window("memo"))),
+                pystray.MenuItem(lambda i: "빠른 메모..." + hk("memo"), act(lambda: self.open_window("memo"))),
                 pystray.MenuItem(lambda i: f"메모 목록...  ({len(self.memos.items)}개)",
                                  act(lambda: self.open_window("memos"))),
                 pystray.Menu.SEPARATOR,
@@ -111,14 +115,14 @@ class TrayMixin:
                                  act(lambda: self.weather_report(None, None, tell=True))),
             )),
             pystray.MenuItem("업무 · 하루 기록", pystray.Menu(
-                pystray.MenuItem("오늘 일정 (타임박싱)...  Ctrl+Alt+T", act(lambda: self.open_window("timebox"))),
+                pystray.MenuItem(lambda i: "오늘 일정 (타임박싱)..." + hk("timebox"), act(lambda: self.open_window("timebox"))),
                 pystray.MenuItem(lambda i: f"습관 체크...  ({len(self.habits.undone_today())}개 남음)",
                                  act(lambda: self.open_window("habits"))),
-                pystray.MenuItem("집중 통계...  Ctrl+Alt+S", act(lambda: self.open_window("stats"))),
+                pystray.MenuItem(lambda i: "집중 통계..." + hk("stats"), act(lambda: self.open_window("stats"))),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("출근 세트 열기  Ctrl+Alt+W", act(self.open_workset)),
+                pystray.MenuItem(lambda i: "출근 세트 열기" + hk("workset"), act(self.open_workset)),
                 pystray.MenuItem("출근 세트 편집...", act(lambda: self.open_window("workset"))),
-                pystray.MenuItem("클립보드 기록...  Ctrl+Alt+V", act(lambda: self.open_window("clip"))),
+                pystray.MenuItem(lambda i: "클립보드 기록..." + hk("clip"), act(lambda: self.open_window("clip"))),
                 pystray.MenuItem(lambda i: "클립보드 기록 다시 시작" if self.clip.paused() else "클립보드 기록 10분 멈추기",
                                  act(lambda: self.clip.pause(0 if self.clip.paused() else 10))),
                 pystray.MenuItem("다운로드 폴더 정리...", act(lambda: self.open_window("downloads"))),
@@ -136,7 +140,7 @@ class TrayMixin:
                 )),
             )),
             pystray.MenuItem("도구 (캡처 · 실행 · 문장)", pystray.Menu(
-                pystray.MenuItem("영역 선택 캡처", act(self.start_capture)),
+                pystray.MenuItem(lambda i: "영역 선택 캡처" + hk("capture"), act(self.start_capture)),
                 pystray.MenuItem("전체 화면 캡처", act(lambda: self.start_capture(full=True))),
                 pystray.MenuItem("캡처 목록 · PDF · 텍스트 추출...", act(lambda: self.open_window("captures"))),
                 pystray.Menu.SEPARATOR,
@@ -155,12 +159,13 @@ class TrayMixin:
                       for n, label in ((15, "15초마다"), (30, "30초마다"), (60, "1분마다"), (300, "5분마다"), (600, "10분마다"))])),
             )),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem(lambda i: "다시 움직이기 (얼음 풀기)" if self.frozen else "멈추기 (얼음)",
+            pystray.MenuItem(lambda i: ("다시 움직이기 (얼음 풀기)" if self.frozen else "멈추기 (얼음)") + hk("freeze"),
                              act(self.toggle_freeze)),
             pystray.MenuItem("설정", pystray.Menu(
                 pystray.MenuItem("통합 설정...", act(lambda: self.open_window("settings"))),
+                pystray.MenuItem("단축키 지정...", act(lambda: self.open_window("hotkeys"))),
                 pystray.MenuItem("기록 백업 · 복원...", act(lambda: self.open_window("backup"))),
-                pystray.MenuItem("단축키 · 조작 안내...  (Ctrl+Alt+K)", act(lambda: self.open_window("shortcuts"))),
+                pystray.MenuItem(lambda i: "단축키 · 조작 안내..." + hk("shortcuts"), act(lambda: self.open_window("shortcuts"))),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("화면 테마", pystray.Menu(
                     *[pystray.MenuItem(label, act(lambda m=m: self.set_theme(m)), radio=True,
@@ -214,6 +219,26 @@ class TrayMixin:
         self.save_settings()
         for p in self.pets:
             p.apply_alpha()
+        self.tray.update_menu()
+
+    # ----- 단축키
+    def hotkey_bindings(self):
+        return prod.resolve_hotkeys(self.settings.get("hotkey_map"))
+
+    def hotkey_label(self, aid):
+        return self.hotkey_bindings().get(aid, "")
+
+    def set_hotkeys(self, mapping):
+        resolved = prod.resolve_hotkeys(mapping)
+        # 기본값과 다른 항목만 저장 (빈 문자열 비활성화도 유지)
+        self.settings["hotkey_map"] = {k: v for k, v in resolved.items()
+                                       if v != prod.DEFAULT_HOTKEY_MAP.get(k)}
+        self.save_settings()
+        if self.settings.get("hotkeys", True):
+            self.start_hotkeys()
+        w = self.ui_windows.get("shortcuts")
+        if w and w.alive():
+            w.refresh()
         self.tray.update_menu()
 
     # ----- 설정
@@ -286,7 +311,8 @@ class TrayMixin:
                "downloads": ex.DownloadsWindow, "programs": pg.ProgramWindow,
                "captures": cap.CaptureWindow, "backup": ex.BackupWindow, "bash": pg.BashWindow,
                "notice": prod.NoticeWindow, "phrases": ph.PhraseWindow,
-               "shortcuts": ui_guides.ShortcutWindow, "welcome": ui_guides.WelcomeWindow}[kind]
+               "shortcuts": ui_guides.ShortcutWindow, "hotkeys": ui_guides.HotkeyConfigWindow,
+               "welcome": ui_guides.WelcomeWindow}[kind]
         w = self.ui_windows.get(kind)
         if w and w.alive():
             w.show()

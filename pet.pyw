@@ -405,7 +405,8 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
     # ----- 2. 단축키
     def start_hotkeys(self):
         self.stop_hotkeys()
-        self.hotkeys = prod.Hotkeys(lambda key: self.tasks.put(lambda: self.on_hotkey(key)))
+        self.hotkeys = prod.Hotkeys(lambda aid: self.tasks.put(lambda: self.on_hotkey(aid)),
+                                    self.hotkey_bindings())
         self.hotkeys.start()
         self.hotkeys.ready.wait(2)
 
@@ -415,9 +416,13 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             self.hotkeys = None
 
     def on_hotkey(self, key):
-        if key == "C":
+        alias = {"C": "chat", "P": "pomo", "R": "reminder", "H": "visible", "F": "freeze",
+                 "X": "capture", "L": "todo", "S": "stats", "M": "memo", "W": "workset",
+                 "Space": "launcher", "V": "clip", "T": "timebox", "K": "shortcuts"}
+        aid = alias.get(key, key)
+        if aid == "chat":
             self.open_super_chat()
-        elif key == "P":
+        elif aid == "pomo":
             if self.pomo_phase is None:
                 self.pomo_start(task=self.block_task)    # 지금 시간 블록의 일이 있으면 그 일로
             else:
@@ -425,25 +430,29 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                 h = self.pomo_holder
                 if h:
                     h.say("일시정지!" if self.pomo_paused is not None else "다시 시작!", 40)
-        elif key == "R":
+        elif aid == "reminder":
             self.open_window("reminder")
-        elif key == "H":
+        elif aid == "visible":
             self.toggle_visible()
-        elif key == "L":
+        elif aid == "freeze":
+            self.toggle_freeze()
+        elif aid == "capture":
+            self.start_capture()
+        elif aid == "todo":
             self.open_window("todo")
-        elif key == "S":
+        elif aid == "stats":
             self.open_window("stats")
-        elif key == "M":
+        elif aid == "memo":
             self.open_window("memo")
-        elif key == "W":
+        elif aid == "workset":
             self.open_workset()
-        elif key == "Space":
+        elif aid == "launcher":
             self.open_window("launcher")
-        elif key == "V":
+        elif aid == "clip":
             self.open_window("clip")
-        elif key == "T":
+        elif aid == "timebox":
             self.open_window("timebox")
-        elif key == "K":
+        elif aid == "shortcuts":
             self.open_window("shortcuts")
 
     def notify(self, text, title="데스크톱 펫"):

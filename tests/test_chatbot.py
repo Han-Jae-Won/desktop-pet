@@ -67,6 +67,12 @@ class KoreanParsingTests(unittest.TestCase):
         self.assertEqual(chatbot.bash_command("bash 실행해줘"), "")
         self.assertIsNone(chatbot.bash_command("안녕"))
 
+    def test_parse_edit_command(self):
+        self.assertEqual(chatbot.parse_edit("1번 할 일 수정: 우유 2팩 사기"), ("1번 할 일", "우유 2팩 사기"))
+        self.assertEqual(chatbot.parse_edit("2번 메모를 회의실 5층으로 바꿔줘"), ("2번 메모", "회의실 5층"))
+        self.assertEqual(chatbot.parse_edit("1번 수정해줘"), ("1번", None))
+        self.assertIsNone(chatbot.parse_edit("할 일 추가: 우유 사기"))
+
     def test_find_time_parsing(self):
         now = 1_700_000_000.0
         when, rep, rest, err = chatbot.find_time("30분 뒤에 스트레칭 알려줘", now=now)

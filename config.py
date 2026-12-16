@@ -22,6 +22,7 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "pomo_count": 0,
                     "pomo_quiet": True,        # 1. 집중 중엔 친구들 조용히
                     "hotkeys": True,           # 2. 전역 단축키
+                    "hotkey_map": {},          #    사용자 지정 단축키 {action_id: "Ctrl+Alt+X" 또는 ""}
                     "todo_sign": True,         # 3. 다음 할 일 팻말
                     "track_apps": True,        # 5. 앱 사용 시간 기록
                     "distract_on": True,       # 6. 딴짓 감지

@@ -286,6 +286,26 @@ def josa(text):
     return re.sub(r"(.)(['\"]?)(을\(를\)|은\(는\)|이\(가\)|와\(과\)|과\(와\))", pick, text)
 
 
+EDIT_VERB = r"(?:수정|변경|바꿔|바꾸|고쳐|고치)"
+EDIT_COLON = re.compile(r"^\s*(.*?)\s*" + EDIT_VERB + r"\S*\s*[:：]\s*(.+?)\s*$", re.S)
+EDIT_TO = re.compile(r"^\s*(.+?)\s*(?:을|를)\s+(.+?)\s*(?:으로|로)\s*" + EDIT_VERB
+                     + r"\S*(?:\s+(?:해|줘|주세요|줄래)\S*)*[.!~?]*\s*$", re.S)
+EDIT_ONLY = re.compile(r"(?:^|\s)" + EDIT_VERB + TAIL)
+
+
+def parse_edit(text):
+    """수정 명령 해석 -> (대상 문자열, 새 내용 또는 None) / 수정 명령이 아니면 None."""
+    m = EDIT_COLON.match(text)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    m = EDIT_TO.match(text)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    if EDIT_ONLY.search(text):
+        return EDIT_ONLY.sub("", text).strip(), None
+    return None
+
+
 def number(text):
     m = re.search(r"(?<!\d)(\d{1,3})\s*번(?!째)", text)
     return int(m.group(1)) if m else None
@@ -1139,6 +1159,20 @@ class Brain:
                 return "마감일을 말해 주세요. 예: 2번 마감 금요일"
             app.todo_set_due(it["id"], day)
             return f"'{it['text']}' 마감을 {it['due']}({prod.due_label(it['due'])[0]})로 정했어요."
+        edit = parse_edit(text)
+        if edit is not None:
+            who_text, new_body = edit
+            it, why = self.choose("todo", who_text or text, app.todos.pending_sorted(), lambda i: i["text"], noun)
+            if not it:
+                return why
+            if not new_body:
+                prod.TodoEditWindow(app, it)
+                return f"'{it['text']}' 수정 창을 열었어요."
+            if len(new_body) > 120:
+                return f"할 일은 120자까지예요. (지금 {len(new_body)}자)"
+            old_text = it["text"]
+            app.todo_update(it["id"], new_body)
+            return f"할 일을 수정했어요: '{old_text}' → '{it['text']}'"
         if is_add(text):
             return self.todo_add(content(text, noun))
         if re.search(r"집중", text):
@@ -1181,6 +1215,20 @@ class Brain:
     def do_memo(self, text, plain):
         app, noun = self.app, NOUNS["memo"]
         items = app.memos.items
+        edit = parse_edit(text)
+        if edit is not None:
+            who_text, new_body = edit
+            it, why = self.choose("memo", who_text or text, items, lambda m: m["text"], noun)
+            if not it:
+                return why
+            if not new_body:
+                prod.MemoEditWindow(app, it)
+                return f"메모 '{self.short(it['text'])}' 수정 창을 열었어요."
+            if len(new_body) > app.memos.MAX_LEN:
+                return f"메모는 {app.memos.MAX_LEN}자까지예요. (지금 {len(new_body)}자)"
+            old_text = it["text"]
+            app.memo_update(it, new_body)
+            return f"메모를 수정했어요: '{self.short(old_text, 40)}' → '{self.short(new_body, 40)}'"
         if re.match(r"\s*메모[가-힣\s]{0,8}?[:：]", text):
             return self.memo_add(content(text, noun))
         if command(OPEN, text):

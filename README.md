@@ -38,7 +38,7 @@ python build.py          # -> dist\DesktopPets.exe
 | `export.py` · `llm.py` · `desk_icons.py` | 캘린더(.ics)·Markdown 내보내기 · 로컬 AI(Ollama·LM Studio) · 바탕화면 아이콘 위치 읽기 |
 | `net.py` | 구글 검색·웹 크롤링·뉴스 (인터넷 사용) |
 | `chatbot.py` · `chat_data.py` · `chat_ui.py` | 펫 챗봇: 규칙 엔진(슈퍼 비서·담당 펫) · 역할/도움말 데이터 · 대화 창(툴바·자동완성·복사·상태 바) |
-| `theme.py` · `ui_guides.py` | 공통 UI 테마(Windows 11 다크 모드 자동 감지) · 첫 실행 웰컴 가이드 · 단축키 치트시트(`Ctrl+Alt+K`) |
+| `theme.py` · `ui_guides.py` | 공통 UI 테마(Windows 11 다크 모드 자동 감지) · 첫 실행 웰컴 가이드 · 단축키 치트시트(`Ctrl+Alt+K`) · 사용자 단축키 지정 |
 | `chars/` | 1번 그룹 캐릭터 그림 (`tools/slice_chars.py` 로 한 장짜리 이미지에서 잘라 냄), `groups.json` 그룹 목록 |
 | `chars/dino/` | 2번 그룹 '공룡 친구들' 7종 (`tools/make_dinos.py` 로 그림) |
 | `chars/cars/` … `chars/dessert/` | 3~8번 그룹 자동차·로봇·문구·우주·정원·디저트 친구들 각 16종 (`tools/slice_photo.py` 로 `tools/sources/` 사진에서 오려 냄, `pip install rembg` 필요) |
@@ -84,7 +84,7 @@ python build.py          # -> dist\DesktopPets.exe
 - **웹 크롤링 담당**: `크롤링: https://example.com 5페이지` → 같은 사이트의 글을 최대 20쪽까지 모아
   `%LOCALAPPDATA%\DesktopPets\crawl` 에 저장해요. robots.txt 를 지키고 한 쪽마다 1초 쉬어요. 로그인이 필요한 곳은 못 모아요.
 - **뉴스 담당**: `오늘 뉴스`, `뉴스: 반도체` → 구글 뉴스 제목을 보여 주고 `1번 열어줘`로 기사를 열어요 (개인적·비상업적 용도).
-- **캡처 담당**: `캡처`라고 하면 화면에서 영역을 끌어 골라요 (`전체 화면 캡처`도 돼요). `PDF로 만들어줘`, `모두 PDF로 만들어줘`,
+- **캡처 담당**: `캡처`라고 하거나 **`Ctrl+Alt+X`** 를 누르면 화면에서 영역을 끌어 골라요 (`전체 화면 캡처`도 돼요). `PDF로 만들어줘`, `모두 PDF로 만들어줘`,
   `텍스트 추출`로 PDF와 글자로 바꿔요. 트레이나 펫 메뉴 **화면 캡처**, 캡처 창에서도 할 수 있어요.
   `%LOCALAPPDATA%\DesktopPets\captures` 에 저장하고, 글자는 [RapidOCR](https://github.com/RapidAI/RapidOCR)(PaddleOCR 한국어 모델)로 인터넷 없이 뽑아요 (틀린 곳이 있을 수 있어요).
   작은 한글도 잘 읽고, RapidOCR 을 쓸 수 없으면 윈도우 내장 OCR로 읽어요. 한국어 모델은 `ocr_models/`에 있고 exe 에 같이 들어가요.
@@ -142,7 +142,7 @@ python build.py          # -> dist\DesktopPets.exe
   슈퍼 비서 대화 창의 **🐾 친구 보내기 ▾** 단추에서 골라요. 보낸 친구는 쉬는 친구로 남아서 `콩이 불러줘`로 다시 와요.
 
 ## 얼음 (멈추기)
-**바탕화면 빈 곳을 더블클릭**하면 친구들이 그 자리에 멈추고, 다시 더블클릭하면 움직여요 (아이콘 더블클릭은 그대로 실행돼요).
+**바탕화면 빈 곳을 더블클릭**하거나 **`Ctrl+Alt+F`** 를 누르면 친구들이 그 자리에 멈추고, 다시 누르면 움직여요 (아이콘 더블클릭은 그대로 실행돼요).
 트레이 **멈추기 (얼음)** 로도 할 수 있고, **설정 > 바탕화면 더블클릭으로 멈추기·움직이기**에서 꺼요.
 
 ## 여러 모니터

@@ -33,10 +33,47 @@ class ThemeAndConfigTests(unittest.TestCase):
         self.assertIn("theme", config.DEFAULT_SETTINGS)
         self.assertIn("pet_alpha", config.DEFAULT_SETTINGS)
         self.assertIn("welcomed", config.DEFAULT_SETTINGS)
+        self.assertIn("hotkey_map", config.DEFAULT_SETTINGS)
         keys = {k for k, _ in prod.HOTKEYS}
         self.assertIn("C", keys)
+        self.assertIn("F", keys)
+        self.assertIn("X", keys)
         self.assertIn("K", keys)
         self.assertIn("Space", keys)
+
+    def test_custom_hotkey_parsing_and_resolve(self):
+        mod, vk, norm = prod.parse_hotkey("shift+ctrl+x")
+        self.assertEqual(norm, "Ctrl+Shift+X")
+        self.assertEqual(vk, ord("X"))
+        self.assertEqual(mod, prod.MOD_CONTROL | prod.MOD_SHIFT)
+        self.assertEqual(prod.parse_hotkey("alt+f4")[2], "Alt+F4")
+        self.assertIsNone(prod.parse_hotkey(""))
+        with self.assertRaises(ValueError):
+            prod.parse_hotkey("X")                       # 보조키 없음
+        with self.assertRaises(ValueError):
+            prod.parse_hotkey("Ctrl+UnknownKey")
+
+        resolved = prod.resolve_hotkeys({"capture": "ctrl+shift+s", "freeze": "", "todo": "invalid"})
+        self.assertEqual(resolved["capture"], "Ctrl+Shift+S")
+        self.assertEqual(resolved["freeze"], "")
+        self.assertEqual(resolved["todo"], prod.DEFAULT_HOTKEY_MAP["todo"])
+
+        # Tk 이벤트 -> 단축키 변환 (한/영 상태 무관하게 keycode 기반 인식)
+        ev = SimpleNamespace(keysym="Hangul", keycode=0x58, state=0x0004 | 0x0001)
+        self.assertEqual(ui_guides.event_to_hotkey(ev), "Ctrl+Shift+X")
+        self.assertIsNone(ui_guides.event_to_hotkey(SimpleNamespace(keysym="Control_L", keycode=0x11, state=0x0004)))
+
+    def test_todo_list_update(self):
+        tl = prod.TodoList.__new__(prod.TodoList)
+        tl.items = [{"id": 1, "text": "원래 할 일", "done": False, "created": "2026-12-16",
+                     "done_at": None, "pomos": 0, "secs": 0, "due": None, "star": 0, "warned": ""}]
+        with mock.patch.object(tl, "save"):
+            updated = tl.update(1, "  수정된 할 일  ", due="2026-12-20", star=2)
+            self.assertIsNotNone(updated)
+            self.assertEqual(updated["text"], "수정된 할 일")
+            self.assertEqual(updated["due"], "2026-12-20")
+            self.assertEqual(updated["star"], 2)
+            self.assertIsNone(tl.update(1, "   "))
 
 
 class ChatAutocompleteAndCommandPaletteTests(unittest.TestCase):
@@ -115,17 +152,33 @@ class AlertsAndUiSmokeTests(unittest.TestCase):
                 toggle_freeze=lambda: None,
                 save_settings=lambda: None,
                 apply_settings=lambda new: settings.update(new),
+                hotkey_bindings=lambda: prod.resolve_hotkeys(settings.get("hotkey_map")),
+                set_hotkeys=lambda m: settings.update({"hotkey_map": dict(m)}),
+                stop_hotkeys=lambda: None,
+                start_hotkeys=lambda: None,
+                todo_update=lambda tid, text, due=..., star=None: None,
             )
             dummy_app.launcher.built = 10**12  # 시작 메뉴 디스크 스캔 건너뜀
             dummy_app.launcher.index = []
 
-            for cls in (ui_guides.ShortcutWindow, ui_guides.WelcomeWindow, prod.SettingsWindow, ex.LauncherWindow):
+            for cls in (ui_guides.ShortcutWindow, ui_guides.HotkeyConfigWindow,
+                        ui_guides.WelcomeWindow, prod.SettingsWindow, ex.LauncherWindow):
                 w = cls(dummy_app)
                 self.assertTrue(w.alive())
-                if cls is prod.SettingsWindow:
+                if cls in (prod.SettingsWindow, ui_guides.HotkeyConfigWindow):
                     self.assertFalse(w.has_unsaved())
                 w.close()
                 self.assertFalse(w.alive())
+
+            # 할 일 수정 창 스모크 테스트
+            sample_todo = {"id": 1, "text": "우유 사기", "due": "2026-12-20", "star": 1}
+            te = prod.TodoEditWindow(dummy_app, sample_todo)
+            self.assertTrue(te.alive())
+            self.assertFalse(te.has_unsaved())
+            te.text_var.set("우유 2팩 사기")
+            self.assertTrue(te.has_unsaved())
+            te.save()
+            self.assertFalse(te.alive())
 
             # 알림 팝업 다크모드 + 다중 팝업 '모두 닫기' 스모크 테스트
             mgr = alerts.Alerts(dummy_app)
