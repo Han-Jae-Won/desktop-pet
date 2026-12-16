@@ -530,49 +530,104 @@ class Launcher:
             it["low"], it["cho"] = it["name"].lower(), chosung(it["name"])
         self.index, self.built = items, time.time()
 
-    def search(self, q, n=8):
+    def search(self, q, n=10, commands=()):
         q = q.strip().lower()
         out = []
-        for it in self.index:
+        pool = list(commands) + list(self.index)
+        for idx, it in enumerate(pool):
             used = self.counts.get(it["target"], 0)
+            low = it.get("low") or it["name"].lower()
+            cho = it.get("cho") or chosung(it["name"])
+            tags = (it.get("tags") or "").lower()
             if not q:
                 if used:
-                    out.append((-used, it["name"], it))
+                    out.append((0, -used, it["name"], it))
+                elif it.get("pinned"):
+                    out.append((1, idx, it["name"], it))
                 continue
-            if it["low"].startswith(q):
+            if low.startswith(q):
                 score = 0
-            elif q in it["low"]:
+            elif q in low:
                 score = 1
-            elif all("ㄱ" <= ch <= "ㅎ" for ch in q) and q in it["cho"]:
+            elif tags and q in tags:
                 score = 2
+            elif all("ㄱ" <= ch <= "ㅎ" for ch in q) and (q in cho or (tags and q in chosung(tags))):
+                score = 3
             else:
                 continue
-            out.append((score * 1000 - used, it["name"], it))
-        return [it for *_, it in sorted(out, key=lambda x: (x[0], x[1]))[:n]]
+            out.append((0, score * 1000 - used, it["name"], it))
+        return [it for *_, it in sorted(out, key=lambda x: (x[0], x[1], x[2]))[:n]]
 
     def run(self, it):
         self.counts[it["target"]] = self.counts.get(it["target"], 0) + 1
         save_json(LAUNCH_FILE, {"counts": self.counts})
+        if callable(it.get("action")):
+            it["action"]()
+            return True
         return launch(it["target"])
 
 
+def app_commands(app):
+    """커맨드 팔레트에 함께 노출할 앱 내부 기능 목록."""
+    raw = [
+        ("⚡ 슈퍼 비서와 대화", "cmd:chat", "채팅 질문 비서 ai chat", True, app.open_super_chat),
+        ("⚡ 집중 시작 / 일시정지 (뽀모도로)", "cmd:pomo", "뽀모도로 타이머 집중 focus", True,
+         lambda: app.on_hotkey("P")),
+        ("⚡ 할 일 목록", "cmd:todo", "투두 todo 할일", True, lambda: app.open_window("todo")),
+        ("⚡ 빠른 메모", "cmd:memo", "메모 적기 memo", True, lambda: app.open_window("memo")),
+        ("⚡ 영역 선택 캡처", "cmd:capture", "스크린샷 ocr pdf 캡쳐", True, app.start_capture),
+        ("⚡ 통합 설정", "cmd:settings", "옵션 테마 다크모드 투명도 settings", True,
+         lambda: app.open_window("settings")),
+        ("⚡ 메모 목록", "cmd:memos", "메모 찾기 검색", False, lambda: app.open_window("memos")),
+        ("⚡ 새 알림 추가", "cmd:reminder", "리마인더 알람", False, app.open_reminder_form),
+        ("⚡ 오늘 일정 (타임박싱)", "cmd:timebox", "시간표 스케줄", False, lambda: app.open_window("timebox")),
+        ("⚡ 습관 체크", "cmd:habits", "습관 habit", False, lambda: app.open_window("habits")),
+        ("⚡ 집중 통계", "cmd:stats", "리포트 그래프 통계", False, lambda: app.open_window("stats")),
+        ("⚡ 전체 화면 캡처", "cmd:capture_full", "전체 캡처 스크린샷", False,
+         lambda: app.start_capture(full=True)),
+        ("⚡ 캡처 목록 · PDF · OCR", "cmd:captures", "텍스트 추출 ocr pdf", False,
+         lambda: app.open_window("captures")),
+        ("⚡ 클립보드 기록", "cmd:clip", "복사 스니펫", False, lambda: app.open_window("clip")),
+        ("⚡ 출근 세트 열기", "cmd:workset", "업무 시작 workset", False, app.open_workset),
+        ("⚡ 단축키 한눈에 보기", "cmd:shortcuts", "도움말 키보드 치트시트", False,
+         lambda: app.open_window("shortcuts")),
+        ("⚡ 펫 보이기 / 숨기기", "cmd:visible", "숨김 토글 hide", False, app.toggle_visible),
+        ("⚡ 펫 멈추기 / 다시 움직이기 (얼음)", "cmd:freeze", "얼음 정지 freeze", False, app.toggle_freeze),
+        ("⚡ 테마 전환 (라이트 / 다크 / 자동)", "cmd:theme", "다크모드 밝게 어둡게 theme", False,
+         app.cycle_theme),
+        ("⚡ 기록 백업 · 복원", "cmd:backup", "백업 복구 backup", False, lambda: app.open_window("backup")),
+        ("⚡ 프로그램 · 쉘 명령 등록", "cmd:programs", "실행 bash powershell", False,
+         lambda: app.open_window("programs")),
+        ("⚡ 명언 · 영어 · 책 관리", "cmd:phrases", "문장 글귀", False, lambda: app.open_window("phrases")),
+        ("⚡ 다운로드 폴더 정리", "cmd:downloads", "정리 휴지통", False, lambda: app.open_window("downloads")),
+        ("⚡ 오늘의 계획 / 회고 / 일지", "cmd:journal", "계획 회고 일지", False,
+         lambda: app.open_window("journal")),
+    ]
+    for gid, label in app.group_choices():
+        raw.append((f"🐾 캐릭터 그룹: {label}", f"cmd:group:{gid}", f"캐릭터 그룹 전환 {label}", False,
+                    lambda g=gid: app.set_group(g)))
+    return [{"name": n, "target": t, "tags": tags, "pinned": pin, "action": fn,
+             "low": n.lower(), "cho": chosung(n)} for n, t, tags, pin, fn in raw]
+
+
 class LauncherWindow(Window):
-    title = "빠른 실행"
+    title = "빠른 실행 · 명령 팔레트"
     topmost = True
 
     def build(self):
         w = self.win
         w.resizable(False, False)
         self.app.launcher.build_index(self.app.settings["workset"])
-        body = tk.Frame(w, padx=10, pady=10)
+        self.commands = app_commands(self.app)
+        body = tk.Frame(w, padx=12, pady=10)
         body.pack()
         self.q = tk.StringVar()
-        e = tk.Entry(body, textvariable=self.q, font=("Malgun Gothic", 13), width=34)
+        e = tk.Entry(body, textvariable=self.q, font=("Malgun Gothic", 13), width=38)
         e.pack(fill="x", ipady=4)
-        self.box = tk.Listbox(body, font=FONT, height=8, activestyle="none")
+        self.box = tk.Listbox(body, font=FONT, height=10, activestyle="none")
         self.box.pack(fill="x", pady=(6, 0))
-        tk.Label(body, text="이름 몇 글자나 초성(ㅋㅋㅇ)으로 찾기 · ↑↓ 고르기 · Enter 실행 · Esc 닫기",
-                 font=SMALL, fg="#777777").pack(anchor="w", pady=(4, 0))
+        tk.Label(body, text="프로그램·앱 명령·초성(ㅋㅊ, ㅅㅈ) 검색 · ↑↓ 이동 · Enter 실행 · Esc 닫기",
+                 font=SMALL, fg="#777777").pack(anchor="w", pady=(5, 0))
         self.q.trace_add("write", lambda *_: self.update())
         e.bind("<Down>", lambda ev: self.move(1))
         e.bind("<Up>", lambda ev: self.move(-1))
@@ -583,7 +638,7 @@ class LauncherWindow(Window):
         e.focus_set()
 
     def update(self):
-        self.results = self.app.launcher.search(self.q.get())
+        self.results = self.app.launcher.search(self.q.get(), n=10, commands=self.commands)
         self.box.delete(0, "end")
         for it in self.results:
             self.box.insert("end", "  " + it["name"])

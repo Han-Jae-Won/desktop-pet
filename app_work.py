@@ -369,7 +369,7 @@ class WorkMixin:
                 text = r["text"]
                 self.alerts.show(title.replace("할 일 알림 - ", "알림 · "), text,
                                  [("확인", None), ("5분 뒤", lambda: self.snooze(text, 5)),
-                                  ("10분 뒤", lambda: self.snooze(text, 10))])
+                                  ("10분 뒤", lambda: self.snooze(text, 10))], kind="reminder")
 
     def snooze(self, text, minutes):
         """알림을 몇 분 뒤로 미룸 (한 번만 울리는 새 알림)."""

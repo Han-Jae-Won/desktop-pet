@@ -42,6 +42,7 @@ user32.SetWindowPos.argtypes = [wt.HWND, ctypes.c_ssize_t, ctypes.c_int, ctypes.
                                 ctypes.c_int, ctypes.c_int, ctypes.c_uint]
 user32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
 user32.MonitorFromPoint.restype = ctypes.c_void_p
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
 dwmapi.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
 
@@ -96,6 +97,14 @@ def enum_windows():
 
     user32.EnumWindows(WNDENUMPROC(cb), 0)
     return out
+
+
+def cursor_pos():
+    """현재 마우스 커서의 화면 좌표 (x, y). 실패하면 (0, 0)."""
+    pt = wt.POINT()
+    if user32.GetCursorPos(ctypes.byref(pt)):
+        return int(pt.x), int(pt.y)
+    return 0, 0
 
 
 def monitor_at(x, y):

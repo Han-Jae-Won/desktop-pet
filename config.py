@@ -92,7 +92,11 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "llm_on": False,           # 로컬 LLM(Ollama 등)으로 모르는 말 대답 (기본 끔)
                     "llm_url": "http://localhost:11434",
                     "llm_model": "",           #    "" = 서버에 있는 첫 모델
-                    "icon_visit": True}        # 가끔 바탕화면 아이콘 옆에 놀러 가기
+                    "icon_visit": True,        # 가끔 바탕화면 아이콘 옆에 놀러 가기
+                    # ---- UI · 사용성
+                    "theme": "auto",           # 테마: auto(Windows 설정 따름) / light / dark
+                    "pet_alpha": 100,          # 펫 투명도 (50~100%)
+                    "welcomed": False}         # 첫 실행 가이드 표시 여부
 REMINDERS_FILE = os.path.join(os.path.dirname(SAVE_FILE), "reminders.json")
 POMO_COLORS = {"focus": "#e0533f", "break": "#2e9d5b", "long": "#2b7bbf", "paused": "#8a8a8a",
                "todo": "#6d5ba8", "workday": "#d9822b"}

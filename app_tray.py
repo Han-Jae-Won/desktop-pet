@@ -1,4 +1,4 @@
-"""App 의 트레이 메뉴·설정·보조 창"""
+"""App 의 트레이 메뉴·설정·테마·투명도·보조 창"""
 import time
 
 import pystray
@@ -8,6 +8,8 @@ import extras as ex
 import phrases as ph
 import productivity as prod
 import programs as pg
+import theme
+import ui_guides
 from productivity import fmt_when
 
 from config import APP_NAME, DEFAULT_SETTINGS, HEALTH, SETTINGS_FILE
@@ -16,9 +18,9 @@ from autostart import autostart_enabled, set_autostart
 
 
 class TrayMixin:
-    """App 의 일부: 트레이 메뉴·설정·보조 창"""
+    """App 의 일부: 슬림 트레이 메뉴·통합 설정·테마·투명도·보조 창"""
 
-    # ----- 트레이
+    # ----- 트레이 (1차 메뉴를 핵심 액션·논리적 그룹으로 슬림화)
     def make_tray(self):
         def act(f):
             return lambda icon, item: self.tasks.put(f)
@@ -31,31 +33,53 @@ class TrayMixin:
         groups = [pystray.MenuItem(label, act(lambda g=gid: self.set_group(g)), radio=True,
                                    checked=lambda i, g=gid: self.settings["char_group"] == g)
                   for gid, label in self.group_choices()]
+
         menu = pystray.Menu(
             pystray.MenuItem(lambda i: self.meeting_label() + (" — 친구들 숨김" if self.meeting_hide()
                                                                else " — 조용히"),
                              None, enabled=False, visible=lambda i: self.meeting),
             pystray.MenuItem("보이기", act(self.toggle_visible),
                              checked=lambda i: self.visible, default=True),
-            pystray.MenuItem(lambda i: f"캐릭터 수: {len(self.pets)}명", pystray.Menu(
-                *[pystray.MenuItem(f"{c}명" + ("  (기본)" if c == 3 else ""),
-                                   act(lambda c=c: self.set_pet_count(c)), radio=True,
-                                   checked=lambda i, c=c: self.settings["pet_count"] == c)
-                  for c in self.COUNT_CHOICES],
+            pystray.MenuItem("슈퍼 비서와 대화...  (Ctrl+Alt+C)", act(self.open_super_chat)),
+            pystray.MenuItem("빠른 실행 · 명령 팔레트...  (Ctrl+Alt+Space)",
+                             act(lambda: self.open_window("launcher"))),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("캐릭터 · 놀기", pystray.Menu(
+                pystray.MenuItem(lambda i: f"캐릭터 수: {len(self.pets)}명", pystray.Menu(
+                    *[pystray.MenuItem(f"{c}명" + ("  (기본)" if c == 3 else ""),
+                                       act(lambda c=c: self.set_pet_count(c)), radio=True,
+                                       checked=lambda i, c=c: self.settings["pet_count"] == c)
+                      for c in self.COUNT_CHOICES],
+                    pystray.Menu.SEPARATOR,
+                    pystray.MenuItem(lambda i: f"쉬는 친구 {len(self.resting)}명 (수를 늘리면 먼저 돌아와요)",
+                                     None, enabled=False))),
+                pystray.MenuItem(lambda i: f"캐릭터 그룹: {self.group_name()}", pystray.Menu(*groups),
+                                 visible=len(CHAR_GROUPS) > 1),
+                pystray.MenuItem("친구 추가", pystray.Menu(friends)),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem(lambda i: f"쉬는 친구 {len(self.resting)}명 (수를 늘리면 먼저 돌아와요)",
-                                 None, enabled=False))),
-            pystray.MenuItem(lambda i: f"캐릭터 그룹: {self.group_name()}", pystray.Menu(*groups),
-                             visible=len(CHAR_GROUPS) > 1),
-            pystray.MenuItem("친구 추가", pystray.Menu(friends)),
-            pystray.MenuItem("슈퍼 비서와 대화...", act(self.open_super_chat)),
-            pystray.MenuItem("술래잡기 시작", act(lambda: self.start_chase())),
-            pystray.MenuItem("모두 곡예!", act(lambda: [p.start_trick() for p in self.pets])),
-            pystray.MenuItem("모두 특기 자랑!", act(lambda: [p.start_sig() for p in self.pets])),
-            pystray.MenuItem("한판 붙이기!", act(lambda: self.start_battle_any())),
-            pystray.MenuItem("뽀모도로 타이머", pystray.Menu(
+                pystray.MenuItem("술래잡기 시작", act(lambda: self.start_chase())),
+                pystray.MenuItem("모두 곡예!", act(lambda: [p.start_trick() for p in self.pets])),
+                pystray.MenuItem("모두 특기 자랑!", act(lambda: [p.start_sig() for p in self.pets])),
+                pystray.MenuItem("한판 붙이기!", act(lambda: self.start_battle_any())),
+                pystray.MenuItem("공 던지기", act(self.spawn_ball)),
+                pystray.MenuItem("공 치우기", act(self.clear_balls), enabled=lambda i: bool(self.balls)),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("모두 재우기", act(lambda: [p.go_sleep() for p in self.pets])),
+                pystray.MenuItem("모두 깨우기", act(self.wake_all)),
+                pystray.MenuItem("모두 쉬게 하기", act(self.clear_pets)),
+            )),
+            pystray.MenuItem("할 일 · 메모 · 알림", pystray.Menu(
+                pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)  Ctrl+Alt+L",
+                                 act(lambda: self.open_window("todo"))),
+                pystray.MenuItem("빠른 메모...  (Ctrl+Alt+M)", act(lambda: self.open_window("memo"))),
+                pystray.MenuItem(lambda i: f"메모 목록...  ({len(self.memos.items)}개)",
+                                 act(lambda: self.open_window("memos"))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("할 일 알림", pystray.Menu(lambda: self.reminder_menu_items(act))),
+            )),
+            pystray.MenuItem("뽀모도로 · 건강 · 타이머", pystray.Menu(
                 pystray.MenuItem(lambda i: self.pomo_status(), None, enabled=False),
-                pystray.MenuItem(lambda i: self.goal_status() or "하루 목표 없음 (생산성 설정에서 정해요)",
+                pystray.MenuItem(lambda i: self.goal_status() or "하루 목표 없음 (통합 설정에서 정해요)",
                                  None, enabled=False),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(lambda i: f"집중 시작 ({self.settings['pomo_focus']}분)",
@@ -68,146 +92,129 @@ class TrayMixin:
                                  enabled=lambda i: self.pomo_phase is not None),
                 pystray.MenuItem("중지", act(self.pomo_stop),
                                  enabled=lambda i: self.pomo_phase is not None),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("휴식 후 다음 집중 자동 시작", act(lambda: self.toggle("pomo_auto")),
-                                 checked=lambda i: self.settings["pomo_auto"]),
                 pystray.MenuItem("집중 배경음", pystray.Menu(
                     *[pystray.MenuItem(label, act(lambda k=k: self.set_sound(k)), radio=True,
                                        checked=lambda i, k=k: self.settings["focus_sound"] == k)
                       for k, label in prod.SOUNDS])),
-            )),
-            pystray.MenuItem("화면 캡처", pystray.Menu(
-                pystray.MenuItem("영역 선택 캡처", act(self.start_capture)),
-                pystray.MenuItem("전체 화면 캡처", act(lambda: self.start_capture(full=True))),
-                pystray.MenuItem("캡처 목록 · PDF · 텍스트 추출...", act(lambda: self.open_window("captures"))))),
-            pystray.MenuItem("물 · 스트레칭 · 타이머", pystray.Menu(
+                pystray.Menu.SEPARATOR,
                 pystray.MenuItem(lambda i: self.health_status(), None, enabled=False),
                 pystray.MenuItem("물 마셨어 (+1잔)", act(lambda: self.record_health("water", 1))),
                 pystray.MenuItem("스트레칭 했어 (+1번)", act(lambda: self.record_health("stretch", 1))),
-                pystray.Menu.SEPARATOR,
-                *[pystray.MenuItem(f"타이머 {lb}", act(lambda s=s, n=n: self.start_timer(s, n, tell=True)))
-                  for s, lb, n in ((60, "1분", "타이머"), (180, "3분 (라면)", "라면"), (300, "5분", "타이머"),
-                                   (600, "10분", "타이머"), (1800, "30분", "타이머"))],
-                pystray.MenuItem("타이머 모두 취소", act(lambda: self.cancel_timer("모두")),
-                                 enabled=lambda i: bool(self.timers)),
-                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("빠른 타이머", pystray.Menu(
+                    *[pystray.MenuItem(f"{lb}", act(lambda s=s, n=n: self.start_timer(s, n, tell=True)))
+                      for s, lb, n in ((60, "1분", "타이머"), (180, "3분 (라면)", "라면"), (300, "5분", "타이머"),
+                                       (600, "10분", "타이머"), (1800, "30분", "타이머"))],
+                    pystray.Menu.SEPARATOR,
+                    pystray.MenuItem("타이머 모두 취소", act(lambda: self.cancel_timer("모두")),
+                                     enabled=lambda i: bool(self.timers)))),
                 pystray.MenuItem(lambda i: "오늘 날씨" + (f": {self.weather['temp']:.0f}°C {self.weather['name']}" if self.weather else ""),
-                                 act(lambda: self.weather_report(None, None, tell=True))))),
-            pystray.MenuItem("명언 · 영어 회화 · 책 제목", pystray.Menu(
-                pystray.MenuItem("지금 보여줘", act(self.phrase_now)),
-                pystray.MenuItem("등록·편집...", act(lambda: self.open_window("phrases"))),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("번갈아 보여 주기", act(lambda: self.toggle("phrase_on")),
-                                 checked=lambda i: self.settings["phrase_on"]),
-                *[pystray.MenuItem(ph.KINDS[k][0], act(lambda k=k: self.toggle("phrase_" + k)),
-                                   checked=lambda i, k=k: self.settings["phrase_" + k]) for k in ph.KINDS],
-                pystray.Menu.SEPARATOR,
-                *[pystray.MenuItem(label, act(lambda n=n: self.set_phrase_sec(n)), radio=True,
-                                   checked=lambda i, n=n: self.settings["phrase_sec"] == n)
-                  for n, label in ((15, "15초마다"), (30, "30초마다"), (60, "1분마다"), (300, "5분마다"), (600, "10분마다"))])),
-            pystray.MenuItem("프로그램 실행", pystray.Menu(lambda: self.program_menu_items(act))),
-            pystray.MenuItem("할 일 알림", pystray.Menu(lambda: self.reminder_menu_items(act))),
-            pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)",
-                             act(lambda: self.open_window("todo"))),
-            pystray.MenuItem("집중 통계...", act(lambda: self.open_window("stats"))),
-            pystray.MenuItem("업무 도구", pystray.Menu(
+                                 act(lambda: self.weather_report(None, None, tell=True))),
+            )),
+            pystray.MenuItem("업무 · 하루 기록", pystray.Menu(
                 pystray.MenuItem("오늘 일정 (타임박싱)...  Ctrl+Alt+T", act(lambda: self.open_window("timebox"))),
                 pystray.MenuItem(lambda i: f"습관 체크...  ({len(self.habits.undone_today())}개 남음)",
                                  act(lambda: self.open_window("habits"))),
+                pystray.MenuItem("집중 통계...  Ctrl+Alt+S", act(lambda: self.open_window("stats"))),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("출근 세트 열기  Ctrl+Alt+W", act(self.open_workset)),
                 pystray.MenuItem("출근 세트 편집...", act(lambda: self.open_window("workset"))),
-                pystray.MenuItem("빠른 실행...  Ctrl+Alt+Space", act(lambda: self.open_window("launcher"))),
                 pystray.MenuItem("클립보드 기록...  Ctrl+Alt+V", act(lambda: self.open_window("clip"))),
                 pystray.MenuItem(lambda i: "클립보드 기록 다시 시작" if self.clip.paused() else "클립보드 기록 10분 멈추기",
                                  act(lambda: self.clip.pause(0 if self.clip.paused() else 10))),
                 pystray.MenuItem("다운로드 폴더 정리...", act(lambda: self.open_window("downloads"))),
-            )),
-            pystray.MenuItem("빠른 메모...  (Ctrl+Alt+M)", act(lambda: self.open_window("memo"))),
-            pystray.MenuItem(lambda i: f"메모 목록...  ({len(self.memos.items)}개)",
-                             act(lambda: self.open_window("memos"))),
-            pystray.MenuItem("하루 기록", pystray.Menu(
-                pystray.MenuItem("오늘 요약 듣기", act(self.say_summary)),
-                pystray.MenuItem("오늘의 계획 세우기...", act(lambda: self.open_window("plan"))),
-                pystray.MenuItem("오늘의 회고 쓰기...", act(lambda: self.open_window("review"))),
-                pystray.MenuItem("일지 보기...", act(lambda: self.open_window("journal"))),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("이번 주 리포트 열기", act(self.open_weekly_report)),
-                pystray.MenuItem("통계 CSV로 저장", act(self.export_csv)),
-                pystray.MenuItem("일정을 캘린더 파일(.ics)로 내보내기", act(self.export_calendar)),
-                pystray.MenuItem("기록을 Markdown(.md)으로 내보내기", act(self.export_markdown)),
+                pystray.MenuItem("하루 기록 · 내보내기", pystray.Menu(
+                    pystray.MenuItem("오늘 요약 듣기", act(self.say_summary)),
+                    pystray.MenuItem("오늘의 계획 세우기...", act(lambda: self.open_window("plan"))),
+                    pystray.MenuItem("오늘의 회고 쓰기...", act(lambda: self.open_window("review"))),
+                    pystray.MenuItem("일지 보기...", act(lambda: self.open_window("journal"))),
+                    pystray.Menu.SEPARATOR,
+                    pystray.MenuItem("이번 주 리포트 열기", act(self.open_weekly_report)),
+                    pystray.MenuItem("통계 CSV로 저장", act(self.export_csv)),
+                    pystray.MenuItem("일정을 캘린더(.ics)로 내보내기", act(self.export_calendar)),
+                    pystray.MenuItem("기록을 Markdown(.md)으로 내보내기", act(self.export_markdown)),
+                )),
+            )),
+            pystray.MenuItem("도구 (캡처 · 실행 · 문장)", pystray.Menu(
+                pystray.MenuItem("영역 선택 캡처", act(self.start_capture)),
+                pystray.MenuItem("전체 화면 캡처", act(lambda: self.start_capture(full=True))),
+                pystray.MenuItem("캡처 목록 · PDF · 텍스트 추출...", act(lambda: self.open_window("captures"))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("프로그램 실행", pystray.Menu(lambda: self.program_menu_items(act))),
+                pystray.MenuItem("명언 · 영어 회화 · 책 제목", pystray.Menu(
+                    pystray.MenuItem("지금 보여줘", act(self.phrase_now)),
+                    pystray.MenuItem("등록·편집...", act(lambda: self.open_window("phrases"))),
+                    pystray.Menu.SEPARATOR,
+                    pystray.MenuItem("번갈아 보여 주기", act(lambda: self.toggle("phrase_on")),
+                                     checked=lambda i: self.settings["phrase_on"]),
+                    *[pystray.MenuItem(ph.KINDS[k][0], act(lambda k=k: self.toggle("phrase_" + k)),
+                                       checked=lambda i, k=k: self.settings["phrase_" + k]) for k in ph.KINDS],
+                    pystray.Menu.SEPARATOR,
+                    *[pystray.MenuItem(label, act(lambda n=n: self.set_phrase_sec(n)), radio=True,
+                                       checked=lambda i, n=n: self.settings["phrase_sec"] == n)
+                      for n, label in ((15, "15초마다"), (30, "30초마다"), (60, "1분마다"), (300, "5분마다"), (600, "10분마다"))])),
             )),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("공 던지기", act(self.spawn_ball)),
-            pystray.MenuItem("공 치우기", act(self.clear_balls),
-                             enabled=lambda i: bool(self.balls)),
             pystray.MenuItem(lambda i: "다시 움직이기 (얼음 풀기)" if self.frozen else "멈추기 (얼음)",
                              act(self.toggle_freeze)),
-            pystray.MenuItem("모두 재우기", act(lambda: [p.go_sleep() for p in self.pets])),
-            pystray.MenuItem("모두 깨우기", act(self.wake_all)),
-            pystray.MenuItem("모두 쉬게 하기", act(self.clear_pets)),
-            pystray.Menu.SEPARATOR,
             pystray.MenuItem("설정", pystray.Menu(
-                pystray.MenuItem("생산성 설정...", act(lambda: self.open_window("settings"))),
+                pystray.MenuItem("통합 설정...", act(lambda: self.open_window("settings"))),
                 pystray.MenuItem("기록 백업 · 복원...", act(lambda: self.open_window("backup"))),
-                pystray.MenuItem("인터넷 기능 (검색·크롤링·뉴스)", act(lambda: self.toggle("net_on")),
-                                 checked=lambda i: self.settings["net_on"]),
-                pystray.MenuItem("날씨 반응 (우산 등, 인터넷 사용)", act(lambda: self.toggle("weather_on")),
-                                 checked=lambda i: self.settings["weather_on"]),
-                pystray.MenuItem("시간 반응 (점심·간식·금요일)", act(lambda: self.toggle("moments_on")),
-                                 checked=lambda i: self.settings["moments_on"]),
-                pystray.MenuItem("바탕화면 더블클릭으로 멈추기·움직이기", act(self.set_desk_dblclick),
-                                 checked=lambda i: self.settings["desk_dblclick"]),
-                pystray.MenuItem("실행 담당 오른쪽 클릭 = 기본 프로그램 실행", act(lambda: self.toggle("run_rclick_default")),
-                                 checked=lambda i: self.settings["run_rclick_default"]),
-                pystray.MenuItem("알림 팝업 (5분 뒤·10분 뒤 미루기)", act(lambda: self.toggle("alert_popup")),
-                                 checked=lambda i: self.settings["alert_popup"]),
-                pystray.MenuItem("맡은 일 표시", pystray.Menu(
-                    pystray.MenuItem("발밑 이름표", act(lambda: self.toggle_role_look("role_tag")),
-                                     checked=lambda i: self.settings["role_tag"]),
-                    pystray.MenuItem("색 고리", act(lambda: self.toggle_role_look("role_ring")),
-                                     checked=lambda i: self.settings["role_ring"]),
-                    pystray.MenuItem("마우스를 올리면 설명", act(lambda: self.toggle("role_hover")),
-                                     checked=lambda i: self.settings["role_hover"]))),
-                pystray.MenuItem("맡은 일 풍선 도움말", act(lambda: self.toggle("role_tips")),
-                                 checked=lambda i: self.settings["role_tips"]),
-                pystray.MenuItem("친구끼리 부딪히면 싸우기", act(lambda: self.toggle("battle_on")),
-                                 checked=lambda i: self.settings["battle_on"]),
-                pystray.MenuItem("클립보드 기록 (메모리에만)", act(lambda: self.toggle("clip_on")),
-                                 checked=lambda i: self.settings["clip_on"]),
-                pystray.MenuItem("회의 메모 도우미", act(lambda: self.toggle("meeting_notes")),
-                                 checked=lambda i: self.settings["meeting_notes"]),
-                pystray.MenuItem("집중하는 동안 조용히", act(lambda: self.toggle("pomo_quiet")),
-                                 checked=lambda i: self.settings["pomo_quiet"]),
-                pystray.MenuItem(lambda i: "Windows 방해 금지 따라 조용히" + (" (지금 방해 금지)" if self.dnd else ""),
-                                 act(lambda: self.toggle("dnd_sync")),
-                                 checked=lambda i: self.settings["dnd_sync"]),
-                pystray.MenuItem("모두 잘 때 천천히 그리기 (CPU 아끼기)", act(lambda: self.toggle("idle_slow")),
-                                 checked=lambda i: self.settings["idle_slow"]),
-                pystray.MenuItem("가끔 바탕화면 아이콘 구경 가기", act(lambda: self.toggle("icon_visit")),
-                                 checked=lambda i: self.settings["icon_visit"]),
-                pystray.MenuItem("로컬 AI(Ollama·LM Studio)로 모르는 말 대답",
+                pystray.MenuItem("단축키 · 조작 안내...  (Ctrl+Alt+K)", act(lambda: self.open_window("shortcuts"))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("화면 테마", pystray.Menu(
+                    *[pystray.MenuItem(label, act(lambda m=m: self.set_theme(m)), radio=True,
+                                       checked=lambda i, m=m: self.settings.get("theme", "auto") == m)
+                      for m, label in (("auto", "Windows 설정 따름 (자동)"), ("light", "라이트"), ("dark", "다크"))])),
+                pystray.MenuItem(lambda i: f"펫 투명도: {self.settings.get('pet_alpha', 100)}%", pystray.Menu(
+                    *[pystray.MenuItem(label, act(lambda a=a: self.set_pet_alpha(a)), radio=True,
+                                       checked=lambda i, a=a: self.settings.get("pet_alpha", 100) == a)
+                      for a, label in ((100, "100% (선명)"), (85, "85%"), (70, "70% (은은하게)"), (55, "55% (반투명)"))])),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("로컬 AI (Ollama·LM Studio)",
                                  act(lambda: self.set_llm(not self.settings["llm_on"])),
                                  checked=lambda i: self.settings["llm_on"]),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("전체 화면일 때 숨기기", act(lambda: self.toggle("hide_fullscreen")),
-                                 checked=lambda i: self.settings["hide_fullscreen"]),
-                pystray.MenuItem(lambda i: f"휴식 알림 ({self.settings['break_minutes']}분마다)",
-                                 act(lambda: self.toggle("break_reminder")),
-                                 checked=lambda i: self.settings["break_reminder"]),
-                pystray.MenuItem("계절 효과 (산타 모자)", pystray.Menu(
-                    *[pystray.MenuItem(label, act(lambda m=m: self.set_season(m)), radio=True,
-                                       checked=lambda i, m=m: self.settings["season"] == m)
-                      for m, label in (("auto", "자동 (12월)"),
-                                       ("on", "항상 켜기"), ("off", "끄기"))])),
+                pystray.MenuItem("인터넷 기능 (검색·크롤링·뉴스)", act(lambda: self.toggle("net_on")),
+                                 checked=lambda i: self.settings["net_on"]),
                 pystray.MenuItem("Windows 시작 시 실행", act(self.toggle_autostart),
                                  checked=lambda i: autostart_enabled()),
             )),
-            pystray.Menu.SEPARATOR,
             pystray.MenuItem("저작권 안내...", act(lambda: self.open_window("notice"))),
             pystray.MenuItem("종료", act(self.quit)),
         )
         return pystray.Icon(APP_NAME, tray_icon_image(names=self.char_list()), "데스크톱 펫", menu)
+
+    # ----- 테마 · 투명도
+    def is_dark(self):
+        return theme.is_dark_mode(self.settings.get("theme", "auto"))
+
+    def apply_theme_all(self):
+        for w in list(self.ui_windows.values()) + list(self.chats.values()):
+            if w and w.alive() and hasattr(w, "apply_theme"):
+                w.apply_theme()
+
+    def set_theme(self, mode):
+        if mode not in ("auto", "light", "dark"):
+            return
+        self.settings["theme"] = mode
+        self.save_settings()
+        self.apply_theme_all()
+        self.tray.update_menu()
+
+    def cycle_theme(self):
+        order = ("auto", "light", "dark")
+        cur = self.settings.get("theme", "auto")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "auto"
+        self.set_theme(nxt)
+        labels = {"auto": "자동(Windows 설정)", "light": "라이트 모드", "dark": "다크 모드"}
+        self.notify(f"화면 테마를 '{labels[nxt]}'로 바꿨어요.")
+
+    def set_pet_alpha(self, pct):
+        self.settings["pet_alpha"] = clamp(int(pct), 50, 100)
+        self.save_settings()
+        for p in self.pets:
+            p.apply_alpha()
+        self.tray.update_menu()
 
     # ----- 설정
     def load_settings(self):
@@ -221,6 +228,9 @@ class TrayMixin:
             pass
         if s["season"] not in ("auto", "on", "off"):
             s["season"] = "auto"
+        if s["theme"] not in ("auto", "light", "dark"):
+            s["theme"] = "auto"
+        s["pet_alpha"] = clamp(s["pet_alpha"], 50, 100)
         s["break_minutes"] = clamp(s["break_minutes"], 10, 240)
         s["pet_count"] = clamp(s["pet_count"], 0, 20)
         s["phrase_sec"] = clamp(s["phrase_sec"], 10, 3600)
@@ -263,7 +273,7 @@ class TrayMixin:
             self.stop_net()
         self.tray.update_menu()
 
-    # ----- 보조 창 (할 일 목록 / 통계 / 알림 추가 / 설정)
+    # ----- 보조 창 (할 일 목록 / 통계 / 알림 추가 / 통합 설정 / 가이드 등)
     def open_window(self, kind):
         cls = {"todo": prod.TodoWindow, "stats": prod.StatsWindow,
                "reminder": prod.ReminderForm, "settings": prod.SettingsWindow,
@@ -274,7 +284,9 @@ class TrayMixin:
                "followup": ex.FollowupWindow, "workset": ex.WorksetWindow,
                "launcher": ex.LauncherWindow, "clip": ex.ClipWindow,
                "downloads": ex.DownloadsWindow, "programs": pg.ProgramWindow,
-               "captures": cap.CaptureWindow, "backup": ex.BackupWindow, "bash": pg.BashWindow, "notice": prod.NoticeWindow, "phrases": ph.PhraseWindow}[kind]
+               "captures": cap.CaptureWindow, "backup": ex.BackupWindow, "bash": pg.BashWindow,
+               "notice": prod.NoticeWindow, "phrases": ph.PhraseWindow,
+               "shortcuts": ui_guides.ShortcutWindow, "welcome": ui_guides.WelcomeWindow}[kind]
         w = self.ui_windows.get(kind)
         if w and w.alive():
             w.show()
@@ -298,6 +310,8 @@ class TrayMixin:
         self.settings.update(new)
         self.save_settings()
         self.update_sound()
+        if new.get("hide_fullscreen") != old["hide_fullscreen"]:
+            self.check_fullscreen()
         if new.get("meeting_on") is False and self.meeting:
             self.meeting, self.meeting_apps = False, []
             self.check_fullscreen()
@@ -305,8 +319,24 @@ class TrayMixin:
             self.check_fullscreen()
         if new.get("clip_on") is False:
             self.clip.clear()                           # 끄면 기록도 바로 비움
+        if new.get("net_on") is False:
+            self.stop_net()
         if new.get("hotkeys") != old["hotkeys"]:
             self.start_hotkeys() if new.get("hotkeys") else self.stop_hotkeys()
+        if new.get("desk_dblclick") != old["desk_dblclick"]:
+            self.desk.start() if new.get("desk_dblclick") else self.desk.stop()
+        if new.get("season") != old["season"]:
+            self.set_season(new["season"])
+        if (new.get("role_tag"), new.get("role_ring")) != (old["role_tag"], old["role_ring"]):
+            for p in self.pets:
+                p.refresh_tag()
+        if new.get("pet_alpha") != old["pet_alpha"]:
+            for p in self.pets:
+                p.apply_alpha()
+        if new.get("theme") != old["theme"]:
+            self.apply_theme_all()
+        if (new.get("break_reminder"), new.get("break_minutes")) != (old["break_reminder"], old["break_minutes"]):
+            self.next_break = time.time() + self.settings["break_minutes"] * 60
         for kind in HEALTH:                       # 간격을 바꾸면 새로 셈
             if new.get(f"health_{kind}_min") != old[f"health_{kind}_min"]:
                 self.health[kind] = 0
@@ -320,6 +350,10 @@ class TrayMixin:
             self.check_dnd()
         if new.get("llm_on") and (not old["llm_on"] or new.get("llm_url") != old["llm_url"]):
             self.set_llm(True)                          # 켜거나 주소를 바꾸면 연결 확인
+        elif new.get("llm_on") != old["llm_on"]:
+            for w in self.chats.values():
+                if w.alive() and hasattr(w, "update_ai_badge"):
+                    w.update_ai_badge()
         self.update_sign()
         self.tray.update_menu()
 

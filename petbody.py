@@ -127,6 +127,7 @@ class Pet:
         self.tag_key = self.tag_geo = self.tag_work = None
 
         self.place()
+        self.apply_alpha()
         self.win.update_idletasks()
         self.hwnd = user32.GetParent(self.win.winfo_id()) or self.win.winfo_id()
         self.apply_style()
@@ -598,6 +599,17 @@ class Pet:
         self.update_umbrella()
         self.update_tag()
 
+    def apply_alpha(self):
+        """설정된 펫 투명도(50~100%)를 펫 창과 이름표 창에 반영."""
+        pct = self.app.settings.get("pet_alpha", 100)
+        alpha = max(0.5, min(1.0, pct / 100.0))
+        for w in (self.win, self.tag_win):
+            if w is not None:
+                try:
+                    w.attributes("-alpha", alpha)
+                except tk.TclError:
+                    pass
+
     # ----- 발밑 이름표·색 고리
     def make_tag(self):
         w = self.tag_win = tk.Toplevel(self.app.root)
@@ -605,6 +617,7 @@ class Pet:
         w.attributes("-topmost", True)
         w.attributes("-transparentcolor", KEY)
         w.configure(bg=KEY)
+        self.apply_alpha()
         self.tag_cv = tk.Canvas(w, bg=KEY, highlightthickness=0, bd=0, width=10, height=10, cursor="hand2")
         self.tag_cv.pack()
         self.tag_cv.bind("<ButtonRelease-1>", lambda e: self.app.open_chat(self))

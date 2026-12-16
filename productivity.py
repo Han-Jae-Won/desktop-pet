@@ -797,9 +797,10 @@ def export_csv(stats):
 
 # ---------------------------------------------------------------- 단축키 ---
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, WM_HOTKEY, WM_QUIT = 0x1, 0x2, 0x4000, 0x312, 0x12
-HOTKEYS = [("P", "뽀모도로 시작 / 일시정지"), ("R", "할 일 알림 추가"), ("H", "친구들 숨기기 / 보이기"),
-           ("L", "할 일 목록"), ("S", "집중 통계"), ("M", "빠른 메모"), ("W", "출근 세트 열기"),
-           ("Space", "빠른 실행"), ("V", "클립보드 기록"), ("T", "오늘 일정 (타임박싱)")]
+HOTKEYS = [("C", "슈퍼 비서와 대화"), ("P", "뽀모도로 시작 / 일시정지"), ("R", "할 일 알림 추가"),
+           ("H", "친구들 숨기기 / 보이기"), ("L", "할 일 목록"), ("S", "집중 통계"), ("M", "빠른 메모"),
+           ("W", "출근 세트 열기"), ("Space", "빠른 실행 · 명령 팔레트"), ("V", "클립보드 기록"),
+           ("T", "오늘 일정 (타임박싱)"), ("K", "단축키 한눈에 보기")]
 HOTKEY_VK = {"Space": 0x20}
 
 
@@ -967,13 +968,28 @@ def center_on_primary(win, top_third=True):
     win.geometry(f"+{max(0, x)}+{max(0, y)}")
 
 
+def center_on_cursor(win, top_third=True):
+    """현재 마우스 커서가 있는 모니터 작업 영역의 가운데(위쪽 1/3)에 창을 놓음."""
+    try:
+        from winapi import cursor_pos, monitor_info
+        win.update_idletasks()
+        cx, cy = cursor_pos()
+        _, (l, t, r, b) = monitor_info(cx, cy)
+        w, h = win.winfo_width(), win.winfo_height()
+        x = l + max(0, (r - l - w) // 2)
+        y = t + max(0, (b - t - h) // (3 if top_third else 2))
+        win.geometry(f"+{int(x)}+{int(y)}")
+    except Exception:
+        center_on_primary(win, top_third=top_third)
+
+
 class Window:
     """앱당 하나만 뜨는 보조 창의 공통 처리.
     설정의 '창 크기'(win_w_pct, win_h_pct)만큼 키우거나 줄여서 엶 (auto_size=False 인 창은 스스로 정함)."""
     title = ""
     topmost = False
     auto_size = True
-    centered = True                 # 주 모니터 가운데 위쪽에 (스스로 자리를 정하는 창은 False)
+    centered = True                 # 커서가 있는 모니터 가운데 위쪽에 (스스로 자리를 정하는 창은 False)
 
     def __init__(self, app):
         self.app = app
@@ -981,16 +997,36 @@ class Window:
         self.win.title(self.title)
         if self.topmost:
             self.win.attributes("-topmost", True)
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
-        self.win.bind("<Escape>", lambda e: self.close())
+        self.win.protocol("WM_DELETE_WINDOW", self.close_if_safe)
+        self.win.bind("<Escape>", lambda e: self.close_if_safe())
         self.build()
+        self.apply_theme()
         if self.auto_size:
             self.apply_size()
         if self.centered:
-            center_on_primary(self.win)
+            center_on_cursor(self.win)
         import winmove                                # 모니터가 여럿이면 제목 표시줄 더블클릭 = 다음 모니터로
         winmove.hook(self.win, self)
         self.win.focus_force()
+
+    def is_dark(self):
+        return self.app.is_dark() if hasattr(self.app, "is_dark") else False
+
+    def apply_theme(self):
+        import theme
+        self.palette = theme.apply_window(self.win, self.is_dark())
+
+    def has_unsaved(self):
+        """편집 중인 미저장 내용이 있으면 True (Esc 실수 닫기 방지)."""
+        return False
+
+    def close_if_safe(self):
+        if self.alive() and self.has_unsaved():
+            from tkinter import messagebox
+            if not messagebox.askyesno(self.title or "닫기", "작성 중인 내용을 저장하지 않고 닫을까요?",
+                                       parent=self.win):
+                return
+        self.close()
 
     def apply_size(self):
         """설정한 비율로 창 크기를 바꿈 (100% 면 그대로). 화면보다 커지지 않게."""
@@ -1386,6 +1422,9 @@ class ReminderForm(Window):
             extra = f" · {repeat_label(rep)} 반복" if repeat_label(rep) else ""
             self.preview.config(text=f"→ {fmt_when(t)}에 알려 드려요{extra}", fg="#2e7d32")
 
+    def has_unsaved(self):
+        return bool(self.when.get().strip() or self.text.get().strip())
+
     def submit(self):
         t, rep = self.resolve()
         self.update()
@@ -1419,6 +1458,9 @@ class MemoInput(Window):
                  fg="#777777").pack(anchor="w", pady=(4, 0))
         self.text.bind("<Return>", self.on_enter)
         self.text.focus_set()
+
+    def has_unsaved(self):
+        return bool(self.text.get("1.0", "end").strip())
 
     def on_enter(self, e):
         if not e.state & 0x1:                # Enter = 줄바꿈, Shift+Enter = 저장
@@ -1721,6 +1763,9 @@ class PlanWindow(Window):
         w.bind("<Return>", lambda e: self.submit())
         self.entries[0].focus_set()
 
+    def has_unsaved(self):
+        return any(e.get().strip() for e in self.entries)
+
     def submit(self):
         items = [e.get().strip() for e in self.entries if e.get().strip()]
         if items:
@@ -1762,6 +1807,9 @@ class ReviewWindow(Window):
         w.bind("<Return>", lambda e: self.submit())
         self.entry.focus_set()
 
+    def has_unsaved(self):
+        return self.entry.get().strip() != self.app.journal.day().get("review", "").strip()
+
     def submit(self):
         self.app.review_save(self.entry.get().strip(), self.mood.get())
         self.close()
@@ -1792,175 +1840,277 @@ class JournalWindow(Window):
 
 # ---------------------------------------------------------------- 설정 창 --
 class SettingsWindow(Window):
-    """생산성 설정 (왼쪽: 집중·감지, 오른쪽: 건강·하루 리듬·기타)."""
-    title = "생산성 설정"
+    """탭 기반 통합 설정 창 (집중·업무 / 건강·리듬 / 펫·표시 / 인터넷·AI / 화면·백업)."""
+    title = "통합 설정"
 
     def build(self):
+        from tkinter import ttk
+        from autostart import autostart_enabled
         s = self.app.settings
         w = self.win
-        w.resizable(False, False)
-        outer = tk.Frame(w, padx=14, pady=10)
-        outer.pack()
-        cols = tk.Frame(outer)
-        cols.pack()
-        left = tk.Frame(cols)
-        left.pack(side="left", anchor="n", padx=(0, 18))
-        right = tk.Frame(cols)
-        right.pack(side="left", anchor="n")
+        w.minsize(560, 520)
+        outer = tk.Frame(w, padx=14, pady=12)
+        outer.pack(fill="both", expand=True)
+
+        nb = ttk.Notebook(outer)
+        nb.pack(fill="both", expand=True)
         self.vars = {}
 
+        def make_tab(name):
+            frame = tk.Frame(nb, padx=16, pady=12)
+            nb.add(frame, text=f"  {name}  ")
+            return frame
+
         def section(parent, text):
-            tk.Label(parent, text=text, font=BOLD).pack(anchor="w", pady=(10, 2))
+            tk.Label(parent, text=text, font=BOLD).pack(anchor="w", pady=(10, 3))
 
         def row(parent):
             f = tk.Frame(parent)
-            f.pack(anchor="w", padx=(10, 0), pady=1)
+            f.pack(anchor="w", padx=(8, 0), pady=2)
             return f
 
         def note(parent, text):
-            tk.Label(parent, text=text, font=SMALL, fg="#777777", wraplength=360,
-                     justify="left").pack(anchor="w", padx=(14, 0))
+            tk.Label(parent, text=text, font=SMALL, fg="#777777", wraplength=500,
+                     justify="left").pack(anchor="w", padx=(12, 0), pady=(0, 2))
 
         def check(f, key, text):
-            v = self.vars[key] = tk.BooleanVar(value=s[key])
+            v = self.vars[key] = tk.BooleanVar(value=bool(s.get(key, False)))
             tk.Checkbutton(f, text=text, variable=v, font=FONT).pack(side="left")
 
         def spin(f, key, lo, hi, suffix):
-            v = self.vars[key] = tk.StringVar(value=str(s[key]))
+            v = self.vars[key] = tk.StringVar(value=str(s.get(key, lo)))
             tk.Spinbox(f, from_=lo, to=hi, textvariable=v, width=4, font=FONT).pack(side="left")
             tk.Label(f, text=suffix, font=FONT).pack(side="left", padx=(2, 10))
 
         def radio(parent, key, choices):
-            v = self.vars[key] = tk.StringVar(value=s[key])
+            v = self.vars[key] = tk.StringVar(value=str(s.get(key, choices[0][0])))
             f = row(parent)
             for value, label in choices:
-                tk.Radiobutton(f, text=label, value=value, variable=v, font=FONT).pack(side="left")
+                tk.Radiobutton(f, text=label, value=value, variable=v, font=FONT).pack(side="left", padx=(0, 8))
 
-        # ----- 왼쪽
-        section(left, "뽀모도로")
-        f = row(left)
+        # ===== 1. 집중 · 업무 =====
+        t1 = make_tab("집중 · 업무")
+        section(t1, "뽀모도로")
+        f = row(t1)
         tk.Label(f, text="집중", font=FONT).pack(side="left")
         spin(f, "pomo_focus", 5, 120, "분")
         tk.Label(f, text="휴식", font=FONT).pack(side="left")
         spin(f, "pomo_break", 1, 60, "분")
         tk.Label(f, text="긴 휴식", font=FONT).pack(side="left")
         spin(f, "pomo_long", 1, 60, "분")
-        f = row(left)
+        f = row(t1)
         tk.Label(f, text="하루 목표", font=FONT).pack(side="left")
         spin(f, "goal_pomos", 0, 30, "개 (0 = 끄기)")
-        check(row(left), "pomo_quiet", "집중하는 동안 친구들 조용히")
-        check(row(left), "pomo_auto", "휴식이 끝나면 다음 집중 자동 시작")
-        tk.Label(row(left), text="집중 배경음:", font=FONT).pack(side="left")
-        radio(left, "focus_sound", [(k, label.split(" ")[0]) for k, label in SOUNDS])
+        check(row(t1), "pomo_quiet", "집중하는 동안 친구들 조용히")
+        check(row(t1), "pomo_auto", "휴식이 끝나면 다음 집중 자동 시작")
+        tk.Label(row(t1), text="집중 배경음:", font=FONT).pack(side="left")
+        radio(t1, "focus_sound", [(k, label.split(" ")[0]) for k, label in SOUNDS])
 
-        section(left, "회의 감지 (카메라·마이크 사용)")
-        check(row(left), "meeting_on", "회의 중이면 친구들을")
-        radio(left, "meeting_mode", [("hide", "숨기기"), ("quiet", "조용히만")])
-        f = row(left)
-        tk.Label(f, text="회의로 보지 않을 앱", font=FONT).pack(side="left")
-        self.ignore = tk.Entry(f, font=FONT, width=22)
+        section(t1, "회의 · 딴짓 감지")
+        check(row(t1), "meeting_on", "카메라·마이크 사용 시 회의 중으로 감지")
+        radio(t1, "meeting_mode", [("hide", "친구들 숨기기"), ("quiet", "조용히만")])
+        f = row(t1)
+        tk.Label(f, text="회의 제외 앱", font=FONT).pack(side="left")
+        self.ignore = tk.Entry(f, font=FONT, width=28)
         self.ignore.insert(0, ", ".join(s["meeting_ignore"]))
         self.ignore.pack(side="left", padx=(6, 0))
-        note(left, "마이크를 늘 켜 두는 앱(예: Discord)은 여기에 적으면 회의로 안 봐요")
-
-        section(left, "딴짓 감지 (집중하는 동안)")
-        check(row(left), "distract_on", "아래 단어가 맨 앞 창에 있으면 친구가 말려요")
-        f = row(left)
-        self.words = tk.Entry(f, font=FONT, width=40)
+        check(row(t1), "distract_on", "집중 중 아래 단어가 맨 앞 창에 있으면 말리기")
+        f = row(t1)
+        self.words = tk.Entry(f, font=FONT, width=44)
         self.words.insert(0, ", ".join(s["distract_words"]))
         self.words.pack(side="left")
-        note(left, "쉼표로 구분 (예: youtube, netflix, 웹툰)")
 
-        # ----- 오른쪽
-        section(right, "건강 알림 (자리에 있는 시간 기준)")
-        for key, text in (("health_eye", "눈 쉬기"), ("health_water", "물 마시기"),
-                          ("health_posture", "자세 바르게")):
-            f = row(right)
+        section(t1, "업무 · 단축키")
+        check(row(t1), "todo_sign", "다음 할 일 팻말 들고 다니기")
+        check(row(t1), "track_apps", "앱 사용 시간 기록 (이름만)")
+        f = row(t1)
+        check(f, "hotkeys", "전역 단축키 사용 (Ctrl+Alt+C/P/R/H/L/S/M/W/T/V/K/Space)")
+        tk.Button(f, text="단축키 보기", font=SMALL, cursor="hand2",
+                  command=lambda: self.app.open_window("shortcuts")).pack(side="left", padx=(8, 0))
+        fails = self.app.hotkeys.failed if self.app.hotkeys else []
+        if fails:
+            note(t1, "다른 프로그램이 이미 쓰는 중: Ctrl+Alt+" + ", ".join(fails))
+
+        # ===== 2. 건강 · 리듬 =====
+        t2 = make_tab("건강 · 리듬")
+        section(t2, "건강 · 휴식 알림 (자리에 있는 시간 기준)")
+        for key, text in (("health_eye", "눈 쉬기"), ("health_water", "물 마시기"), ("health_posture", "자세 바르게")):
+            f = row(t2)
             check(f, key + "_on", text)
             tk.Label(f, text="  매", font=FONT).pack(side="left")
             spin(f, key + "_min", 5, 240, "분마다")
-        f = row(right)
+        f = row(t2)
         check(f, "typing_on", "손목 휴식: 쉬지 않고")
         spin(f, "typing_min", 10, 180, "분 쓰면")
-        note(right, "키보드·마우스를 1분 넘게 안 쓰면 쉰 걸로 쳐요 (무엇을 쳤는지는 기록 안 함)")
+        f = row(t2)
+        check(f, "break_reminder", "오래 일하면 휴식 알림 · 매")
+        spin(f, "break_minutes", 10, 240, "분마다")
+        f = row(t2)
+        tk.Label(f, text="하루 목표 · 물", font=FONT).pack(side="left")
+        spin(f, "water_goal", 1, 30, "잔   스트레칭")
+        spin(f, "stretch_goal", 1, 30, "번")
 
-        section(right, "하루 리듬")
-        f = row(right)
+        section(t2, "하루 리듬 · 알림")
+        f = row(t2)
         check(f, "workday_on", "퇴근 시간")
         self.end = tk.Entry(f, font=FONT, width=6)
         self.end.insert(0, s["workday_end"])
         self.end.pack(side="left", padx=(4, 8))
         check(f, "workday_weekdays", "평일만")
-        check(row(right), "morning_plan", "아침에 '오늘 가장 중요한 일 3가지' 물어보기")
-        check(row(right), "evening_review", "퇴근 때 '오늘 한 줄 회고' 받기")
-        check(row(right), "weekly_report", "금요일 퇴근 때 주간 리포트 만들기")
-
-        f = row(right)
+        check(row(t2), "morning_plan", "아침에 '오늘 가장 중요한 일 3가지' 물어보기")
+        check(row(t2), "evening_review", "퇴근 때 '오늘 한 줄 회고' 받기")
+        check(row(t2), "weekly_report", "금요일 퇴근 때 주간 리포트 만들기")
+        f = row(t2)
         check(f, "week_warn", "주 근무 시간 알림 · 한도")
         spin(f, "week_limit", 40, 68, "시간")
-        f = row(right)
+        f = row(t2)
         check(f, "habit_remind", "습관 안 했으면 알림 ·")
         self.habit_time = tk.Entry(f, font=FONT, width=6)
         self.habit_time.insert(0, s["habit_time"])
         self.habit_time.pack(side="left", padx=(4, 0))
-        check(row(right), "due_remind", "할 일 마감 하루 전·당일 알림")
-        check(row(right), "heat_suggest", "집중 잘 되는 시간에 뽀모도로 권하기")
-        check(row(right), "meeting_notes", "회의 메모 도우미 (시작 때 메모, 끝나면 후속 할 일)")
-        check(row(right), "workset_suggest", "출근하면 출근 세트 권하기")
+        check(row(t2), "due_remind", "할 일 마감 하루 전·당일 알림")
+        check(row(t2), "heat_suggest", "집중 잘 되는 시간에 뽀모도로 권하기")
+        check(row(t2), "workset_suggest", "출근하면 출근 세트 권하기")
+        check(row(t2), "moments_on", "시간 반응 (점심·오후 간식·금요일 한마디)")
 
-        section(left, "창 크기")
-        f = row(left)
+        # ===== 3. 펫 · 표시 =====
+        t3 = make_tab("펫 · 표시")
+        section(t3, "펫 투명도 (작업 화면 방해 최소화)")
+        f = row(t3)
+        self.alpha_var = tk.IntVar(value=int(s.get("pet_alpha", 100)))
+        self.alpha_lbl = tk.Label(f, text=f"{self.alpha_var.get()}%", font=BOLD, width=5)
+        tk.Scale(f, from_=50, to=100, orient="horizontal", variable=self.alpha_var, showvalue=False,
+                 length=220, command=self._preview_alpha).pack(side="left")
+        self.alpha_lbl.pack(side="left", padx=(8, 0))
+        note(t3, "움직이면 바로 미리 볼 수 있어요 (50% 반투명 ~ 100% 선명).")
+
+        section(t3, "맡은 일 표시 · 행동")
+        f = row(t3)
+        check(f, "role_tag", "발밑 이름표")
+        check(f, "role_ring", "색 고리")
+        check(f, "role_hover", "마우스 올리면 설명")
+        check(row(t3), "role_tips", "맡은 일 풍선 도움말 번갈아 보여 주기")
+        check(row(t3), "desk_dblclick", "바탕화면 빈 곳 더블클릭으로 멈추기·움직이기")
+        check(row(t3), "icon_visit", "가끔 바탕화면 아이콘 옆에 놀러 가기")
+        check(row(t3), "battle_on", "친구끼리 부딪히면 가끔 한판 승부")
+
+        section(t3, "시스템 · 계절")
+        check(row(t3), "hide_fullscreen", "전체 화면(게임·발표)일 때 숨기기")
+        check(row(t3), "dnd_sync", "Windows 방해 금지·집중 모드면 알림·혼잣말 쉬기")
+        check(row(t3), "idle_slow", "모두 자거나 멈추면 천천히 그리기 (CPU 아끼기)")
+        tk.Label(row(t3), text="계절 효과 (산타 모자):", font=FONT).pack(side="left")
+        radio(t3, "season", [("auto", "자동 (12월)"), ("on", "항상 켜기"), ("off", "끄기")])
+        self.autostart_var = tk.BooleanVar(value=autostart_enabled())
+        tk.Checkbutton(row(t3), text="Windows 시작 시 자동 실행", variable=self.autostart_var,
+                       font=FONT).pack(side="left")
+
+        # ===== 4. 인터넷 · AI =====
+        t4 = make_tab("인터넷 · AI")
+        section(t4, "인터넷 · 날씨")
+        check(row(t4), "net_on", "인터넷 기능 (구글 검색·웹 크롤링·뉴스)")
+        check(row(t4), "weather_on", "날씨 반응 (비 오면 우산 등, 30분마다 Open-Meteo)")
+
+        section(t4, "로컬 AI (Ollama · LM Studio)")
+        check(row(t4), "llm_on", "로컬 AI 로 모르는 말 대답 (내 PC localhost 전용)")
+        f = row(t4)
+        tk.Label(f, text="주소", font=FONT).pack(side="left")
+        self.llm_url = tk.Entry(f, font=FONT, width=26)
+        self.llm_url.insert(0, s["llm_url"])
+        self.llm_url.pack(side="left", padx=(4, 10))
+        tk.Label(f, text="모델", font=FONT).pack(side="left")
+        self.llm_model = tk.Entry(f, font=FONT, width=14)
+        self.llm_model.insert(0, s["llm_model"])
+        self.llm_model.pack(side="left", padx=(4, 0))
+        note(t4, "모델을 비우면 서버의 첫 모델을 써요. LM Studio 는 http://localhost:1234/v1")
+
+        section(t4, "도구 · 편의")
+        check(row(t4), "run_rclick_default", "실행 담당 오른쪽 클릭 = 기본 프로그램 바로 실행")
+        check(row(t4), "clip_on", "클립보드 기록 (메모리에만, 민감한 글 자동 제외)")
+        check(row(t4), "meeting_notes", "회의 메모 도우미 (시작 때 메모, 끝나면 후속 할 일)")
+        f = row(t4)
+        check(f, "dl_on", "다운로드 폴더 정리 알림 ·")
+        spin(f, "dl_max_gb", 1, 100, "GB /")
+        spin(f, "dl_max_files", 50, 5000, "개 넘으면")
+
+        # ===== 5. 화면 · 백업 =====
+        t5 = make_tab("화면 · 백업")
+        section(t5, "화면 테마")
+        radio(t5, "theme", [("auto", "Windows 설정 따름 (자동)"), ("light", "라이트 모드"), ("dark", "다크 모드")])
+        note(t5, "저장하면 열려 있는 모든 보조 창과 대화 창에 바로 적용돼요.")
+
+        section(t5, "알림 · 캡처")
+        check(row(t5), "alert_popup", "알림·타이머 팝업 띄우기 (미루기 단추)")
+        check(row(t5), "ocr_copy", "캡처에서 글자를 뽑으면 바로 클립보드에 복사")
+
+        section(t5, "창 크기")
+        f = row(t5)
         tk.Label(f, text="대화 창  폭", font=FONT).pack(side="left")
         spin(f, "chat_w", 320, 1600, "px  높이")
         spin(f, "chat_h", 300, 1400, "px")
-        f = row(left)
+        f = row(t5)
         tk.Label(f, text="다른 창  폭", font=FONT).pack(side="left")
         spin(f, "win_w_pct", 70, 250, "%  높이")
         spin(f, "win_h_pct", 70, 250, "%")
-        note(left, "대화 창은 끌어서 크기를 바꾸면 그 크기를 기억해요. 다른 창은 다음에 열 때부터 적용돼요")
+        note(t5, "대화 창은 끌어서 크기를 바꾸면 그 크기를 기억해요. 다른 창은 다음에 열 때 적용돼요.")
 
-        section(left, "성능 · 연동")
-        check(row(left), "idle_slow", "모두 자거나 멈추면 천천히 그리기 (CPU 아끼기)")
-        check(row(left), "dnd_sync", "Windows 방해 금지·집중 모드면 알림 팝업·혼잣말 쉬기")
-        check(row(left), "icon_visit", "가끔 바탕화면 아이콘 옆에 놀러 가기")
-        check(row(left), "llm_on", "로컬 AI 로 모르는 말 대답 (Ollama·LM Studio)")
-        f = row(left)
-        tk.Label(f, text="주소", font=FONT).pack(side="left")
-        self.llm_url = tk.Entry(f, font=FONT, width=24)
-        self.llm_url.insert(0, s["llm_url"])
-        self.llm_url.pack(side="left", padx=(4, 8))
-        tk.Label(f, text="모델", font=FONT).pack(side="left")
-        self.llm_model = tk.Entry(f, font=FONT, width=12)
-        self.llm_model.insert(0, s["llm_model"])
-        self.llm_model.pack(side="left", padx=(4, 0))
-        note(left, "내 PC 주소(localhost)만 쓸 수 있어요. 모델을 비우면 서버의 첫 모델. LM Studio 는 http://localhost:1234/v1")
+        section(t5, "백업 · 안내")
+        f = row(t5)
+        tk.Button(f, text="기록 백업 · 복원...", font=FONT, cursor="hand2",
+                  command=lambda: self.app.open_window("backup")).pack(side="left", padx=(0, 8))
+        tk.Button(f, text="시작 가이드 다시 보기", font=FONT, cursor="hand2",
+                  command=lambda: self.app.open_window("welcome")).pack(side="left")
 
-        section(right, "기타")
-        check(row(right), "todo_sign", "다음 할 일 팻말 들고 다니기")
-        check(row(right), "track_apps", "앱 사용 시간 기록 (이름만)")
-        check(row(right), "clip_on", "클립보드 기록 (메모리에만, 민감한 글 제외)")
-        f = row(right)
-        check(f, "dl_on", "다운로드 폴더가")
-        spin(f, "dl_max_gb", 1, 100, "GB /")
-        spin(f, "dl_max_files", 50, 5000, "개 넘으면 알림")
-        fails = self.app.hotkeys.failed if self.app.hotkeys else []
-        check(row(right), "hotkeys", "전역 단축키 Ctrl+Alt+P/R/H/L/S/M/W/T/V/Space")
-        if fails:
-            note(right, "다른 프로그램이 이미 쓰는 중: Ctrl+Alt+" + ", ".join(fails))
-
+        # ----- 하단 오류/저장 바
         self.msg = tk.Label(outer, text=" ", font=SMALL, fg="#c62828")
-        self.msg.pack(anchor="w", pady=(8, 0))
+        self.msg.pack(anchor="w", pady=(6, 0))
         buttons = tk.Frame(outer)
         buttons.pack(anchor="e", pady=(4, 0))
-        tk.Button(buttons, text="저장", font=FONT, width=8, command=self.save).pack(side="left", padx=4)
-        tk.Button(buttons, text="취소", font=FONT, width=8, command=self.close).pack(side="left")
+        tk.Button(buttons, text="저장", font=FONT, width=9, cursor="hand2", command=self.save).pack(side="left", padx=4)
+        tk.Button(buttons, text="취소", font=FONT, width=9, cursor="hand2", command=self.cancel).pack(side="left")
+        self._orig_alpha = int(s.get("pet_alpha", 100))
+        self._initial = self._snapshot()
+
+    def _preview_alpha(self, val):
+        pct = int(float(val))
+        self.alpha_lbl.config(text=f"{pct}%")
+        self.app.settings["pet_alpha"] = pct
+        for p in self.app.pets:
+            p.apply_alpha()
+
+    def _snapshot(self):
+        return (
+            {k: v.get() for k, v in self.vars.items()},
+            self.alpha_var.get(),
+            self.autostart_var.get(),
+            self.end.get(),
+            self.habit_time.get(),
+            self.llm_url.get(),
+            self.llm_model.get(),
+            self.words.get(),
+            self.ignore.get(),
+        )
+
+    def has_unsaved(self):
+        return hasattr(self, "_initial") and self._snapshot() != self._initial
+
+    def cancel(self):
+        self.close_if_safe()
+
+    def close(self):
+        if getattr(self, "_saved", False) is False and hasattr(self, "_orig_alpha"):
+            self.app.settings["pet_alpha"] = self._orig_alpha
+            for p in self.app.pets:
+                p.apply_alpha()
+        super().close()
 
     def save(self):
+        from autostart import autostart_enabled, set_autostart
         new = {}
+        str_keys = {"focus_sound", "meeting_mode", "season", "theme"}
         for key, v in self.vars.items():
             if isinstance(v, tk.BooleanVar):
                 new[key] = bool(v.get())
-            elif key in ("focus_sound", "meeting_mode"):
+            elif key in str_keys:
                 new[key] = v.get()
             else:
                 try:
@@ -1968,6 +2118,7 @@ class SettingsWindow(Window):
                 except ValueError:
                     self.msg.config(text="숫자를 확인해 주세요")
                     return
+        new["pet_alpha"] = max(50, min(100, int(self.alpha_var.get())))
         if time_today(self.end.get()) is None:
             self.msg.config(text="퇴근 시간은 18:00 처럼 적어 주세요")
             return
@@ -1986,7 +2137,12 @@ class SettingsWindow(Window):
         split = lambda s: [x.strip() for x in s.replace("\n", ",").split(",") if x.strip()][:50]
         new["distract_words"] = split(self.words.get())
         new["meeting_ignore"] = split(self.ignore.get())
-        for key, lo, hi in (("chat_w", 320, 1600), ("chat_h", 300, 1400), ("win_w_pct", 70, 250), ("win_h_pct", 70, 250)):
+        for key, lo, hi in (("chat_w", 320, 1600), ("chat_h", 300, 1400), ("win_w_pct", 70, 250),
+                            ("win_h_pct", 70, 250), ("break_minutes", 10, 240),
+                            ("water_goal", 1, 30), ("stretch_goal", 1, 30)):
             new[key] = max(lo, min(hi, new[key]))
+        if bool(self.autostart_var.get()) != autostart_enabled():
+            set_autostart(bool(self.autostart_var.get()))
+        self._saved = True
         self.app.apply_settings(new)
         self.close()

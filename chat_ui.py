@@ -1,5 +1,11 @@
 """
 펫 대화 창 UI (ChatWindow). chatbot.py 에서 ChatWindow 를 그대로 re-export 함.
+
+- 상단 툴바: 도움말 / 대화 지우기 / 로컬 AI ON·OFF 배지
+- 실행 상태 바: bash·크롤링·로컬 AI 진행 중 표시 및 [중지] 단추
+- 입력 자동완성: 입력 중 관련 명령 예문을 최대 4개 칩으로 제안
+- 답변 헤더: 시각 표시 + 원클릭 [복사] 링크
+- 다크 모드 팔레트 자동 연동
 """
 import os
 import re
@@ -9,8 +15,35 @@ import tkinter as tk
 import net
 import productivity as prod
 import shell
-from chat_data import EXAMPLE_HEADS, LINK_RE, ROLES, SUPER, SUPER_HINTS
+import theme
+from chat_data import EXAMPLE_HEADS, HELP, LINK_RE, ROLES, SUPER, SUPER_HINTS
 from productivity import FONT, SMALL, Window
+
+
+def autocomplete_matches(query, role, limit=4):
+    """입력 중인 글자에 어울리는 명령 예문 후보(최대 limit개)를 돌려줌."""
+    q = " ".join((query or "").split()).casefold()
+    if not q or len(q) > 18:
+        return []
+    seen, out = set(), []
+    roles = list(HELP) if role == SUPER else ([role] if role in HELP else [])
+    candidates = []
+    if role == SUPER:
+        candidates.extend(SUPER_HINTS)
+        candidates.extend(["오늘 날씨", "오늘 통계", "일정 캘린더로 내보내줘", "기록 마크다운으로 내보내줘",
+                           "말 목록", "전체 기능 도움말", "AI 켜줘", "AI 꺼줘"])
+    for r in roles:
+        for cmd, _ in HELP[r][1]:
+            for part in cmd.split(" / "):
+                candidates.append(part.strip())
+    for c in candidates:
+        k = c.casefold()
+        if q in k and k != q and k not in seen:
+            seen.add(k)
+            out.append(c)
+            if len(out) >= limit:
+                break
+    return out
 
 
 class ChatWindow(Window):
@@ -22,6 +55,10 @@ class ChatWindow(Window):
     def __init__(self, app, pet):
         self.pet = pet
         self.hint_role = None
+        self.msg_times = {}          # id/index -> "HH:MM"
+        self.ac_shown = []
+        self.status_shown = None
+        self._copy_toast_job = None
         super().__init__(app)
         self.place_centered()
         self.win.attributes("-topmost", True)        # 열릴 때만 맨 앞으로
@@ -30,39 +67,179 @@ class ChatWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(320, 300)
-        self.head = tk.Label(w, font=prod.BOLD, anchor="w", padx=12, pady=8)
-        self.head.pack(fill="x")
+        w.minsize(360, 320)
+        # ----- 상단 헤더 + 툴바
+        header = tk.Frame(w, padx=12, pady=8)
+        header.pack(fill="x")
+        self.head = tk.Label(header, font=prod.BOLD, anchor="w")
+        self.head.pack(side="left", fill="x", expand=True)
+        self.ai_btn = tk.Button(header, text="AI OFF", font=SMALL, relief="groove", cursor="hand2",
+                                padx=6, command=self.toggle_ai)
+        self.ai_btn.pack(side="right", padx=(4, 0))
+        tk.Button(header, text="지우기", font=SMALL, relief="groove", cursor="hand2",
+                  padx=6, command=self.clear_chat).pack(side="right", padx=(4, 0))
+        tk.Button(header, text="도움말", font=SMALL, relief="groove", cursor="hand2",
+                  padx=6, command=lambda: self.use_hint("도움말")).pack(side="right")
+
+        # ----- 하단 입력 칸
         bar = tk.Frame(w, padx=12)
-        bar.pack(side="bottom", fill="x", pady=(0, 12))
+        bar.pack(side="bottom", fill="x", pady=(0, 10))
         self.entry = tk.Entry(bar, font=FONT)
         self.entry.pack(side="left", fill="x", expand=True, ipady=4)
         self.entry.bind("<Return>", lambda e: self.send())
         self.entry.bind("<Up>", lambda e: self.history_step(-1))
         self.entry.bind("<Down>", lambda e: self.history_step(1))
-        self.entry.bind("<Escape>", lambda e: self.entry.delete(0, "end"))
-        tk.Button(bar, text="보내기", font=FONT, command=self.send).pack(side="left", padx=(6, 0))
+        self.entry.bind("<Escape>", self.on_entry_escape)
+        self.entry.bind("<KeyRelease>", self.update_autocomplete)
+        tk.Button(bar, text="보내기", font=FONT, cursor="hand2", padx=10, command=self.send).pack(side="left", padx=(6, 0))
+
+        # ----- 입력 자동완성 칩 / 진행 상태 바 / 힌트 / 추천 단추
+        self.ac_bar = tk.Frame(w, padx=12)
+        self.ac_bar.pack(side="bottom", fill="x")
+        self.status_bar = tk.Frame(w, padx=12)
+        self.status_bar.pack(side="bottom", fill="x")
         self.hints = tk.Frame(w, padx=12, pady=6)
         self.hints.pack(side="bottom", fill="x")
+        for c in range(3):
+            self.hints.columnconfigure(c, weight=1, uniform="h")
         self.sugg = tk.Frame(w, padx=12)                # 못 알아들었을 때 '이걸 말한 건가요?' 단추
         self.sugg.pack(side="bottom", fill="x")
         self.sugg_shown = None
+
+        # ----- 대화 로그
         box = tk.Frame(w, padx=12)
         box.pack(fill="both", expand=True)
         sb = tk.Scrollbar(box, orient="vertical")
         sb.pack(side="right", fill="y")
         self.log = tk.Text(box, font=FONT, width=42, height=15, wrap="word", state="disabled", bg="#fafafa",
-                           relief="flat", padx=8, pady=8, spacing3=4, yscrollcommand=sb.set)
+                           relief="flat", padx=10, pady=8, spacing3=4, yscrollcommand=sb.set)
         self.log.pack(side="left", fill="both", expand=True)
         sb.config(command=self.log.yview)
-        self.log.tag_configure("me", justify="right", foreground="#1a4f8a", lmargin1=60, lmargin2=60)
-        self.log.tag_configure("pet", foreground="#222222", rmargin=40, lmargin2=10)
-        self.log.tag_configure("name", foreground="#6d5ba8", font=SMALL)
-        self.log.tag_configure("url", foreground="#1a5fb4", underline=True)
-        self.log.tag_configure("cmd", foreground="#2e7d32", underline=True)
         if not self.pet.chat_log:
             self.pet.chat_log.append((self.pet.species, self.greeting()))
+        self.apply_log_tags()
         self.refresh()
+
+    def apply_theme(self):
+        super().apply_theme()
+        self.apply_log_tags()
+        self.update_ai_badge()
+        self.update_status()
+
+    def apply_log_tags(self):
+        p = theme.palette(self.is_dark())
+        self.log.configure(bg=p["surface"], fg=p["fg"])
+        self.log.tag_configure("me", justify="right", foreground=p["chat_me"], lmargin1=60, lmargin2=60)
+        self.log.tag_configure("pet", foreground=p["chat_pet"], rmargin=40, lmargin2=10)
+        self.log.tag_configure("name", foreground=p["chat_name"], font=SMALL)
+        self.log.tag_configure("meta", foreground=p["muted"], font=SMALL)
+        self.log.tag_configure("copy", foreground=p["muted"], font=SMALL, underline=True)
+        self.log.tag_configure("url", foreground=p["chat_url"], underline=True)
+        self.log.tag_configure("cmd", foreground=p["chat_cmd"], underline=True)
+
+    def on_entry_escape(self, _e=None):
+        """입력 칸에 글이 있으면 비우고, 이미 비어 있으면 창을 닫음."""
+        if self.entry.get():
+            self.entry.delete(0, "end")
+            self.update_autocomplete()
+            return "break"
+        self.close()
+        return "break"
+
+    def close_if_safe(self):
+        if self.alive() and self.entry.get():
+            self.entry.delete(0, "end")
+            self.update_autocomplete()
+            return
+        self.close()
+
+    def toggle_ai(self):
+        on = not bool(self.app.settings.get("llm_on"))
+        self.app.set_llm(on, self.pet)
+        self.update_ai_badge()
+
+    def update_ai_badge(self):
+        if not self.alive() or not hasattr(self, "ai_btn"):
+            return
+        on = bool(self.app.settings.get("llm_on"))
+        p = theme.palette(self.is_dark())
+        if on:
+            self.ai_btn.config(text="🤖 AI ON", bg=p["accent_bg"], fg=p["accent_fg"])
+        else:
+            self.ai_btn.config(text="AI OFF", bg=p["btn_bg"], fg=p["muted"])
+
+    def clear_chat(self):
+        self.msg_times.clear()
+        self.app.chat_send(self.pet, "clear")
+
+    def active_work(self):
+        """현재 진행 중인 백그라운드 작업 (라벨, 중지 함수) 또는 None."""
+        a = self.app
+        if getattr(a, "bash_job", None):
+            return ("bash 명령 실행 중…", lambda: a.stop_bash())
+        if getattr(a, "net_task", None):
+            return (f"{a.net_task.label} 중…", lambda: a.stop_net())
+        if getattr(a, "llm_task", None):
+            return ("로컬 AI 생각 중…", lambda: a.llm_task and a.llm_task.stop.set())
+        if getattr(a, "ocr_task", None):
+            return ("글자 추출(OCR) 중…", None)
+        return None
+
+    def update_status(self, toast=None):
+        """실행 상태 바 또는 잠깐 안내(예: 복사됨!)를 갱신."""
+        if not self.alive() or not hasattr(self, "status_bar"):
+            return
+        work = self.active_work()
+        state = ("toast", toast) if toast else (("work", work[0]) if work else None)
+        if state == self.status_shown:
+            return
+        self.status_shown = state
+        for c in self.status_bar.winfo_children():
+            c.destroy()
+        p = theme.palette(self.is_dark())
+        if toast:
+            tk.Label(self.status_bar, text=toast, font=SMALL, bg=p["bg"], fg=p["ok"]).pack(side="left", pady=(2, 2))
+        elif work:
+            label, stop_fn = work
+            tk.Label(self.status_bar, text="⏳ " + label, font=SMALL, bg=p["bg"], fg=p["accent_fg"]).pack(
+                side="left", pady=(2, 2))
+            if stop_fn:
+                tk.Button(self.status_bar, text="중지", font=SMALL, relief="groove", cursor="hand2",
+                          bg=p["btn_bg"], fg=p["warn"], padx=6,
+                          command=lambda fn=stop_fn: (fn(), self.update_status("중지를 요청했어요."))).pack(
+                    side="right", pady=(2, 2))
+
+    def update_autocomplete(self, _e=None):
+        if not self.alive() or not hasattr(self, "ac_bar"):
+            return
+        matches = autocomplete_matches(self.entry.get(), self.pet.role, limit=4)
+        if matches == self.ac_shown:
+            return
+        self.ac_shown = matches
+        for c in self.ac_bar.winfo_children():
+            c.destroy()
+        if not matches:
+            return
+        p = theme.palette(self.is_dark())
+        tk.Label(self.ac_bar, text="추천:", font=SMALL, bg=p["bg"], fg=p["muted"]).pack(side="left", padx=(0, 4), pady=(0, 4))
+        for cmd in matches:
+            tk.Button(self.ac_bar, text=cmd, font=SMALL, relief="groove", cursor="hand2",
+                      bg=p["surface_alt"], fg=p["fg"], activebackground=p["btn_active"],
+                      command=lambda s=cmd: self.use_example(s)).pack(side="left", padx=(0, 4), pady=(0, 4))
+
+    def copy_text(self, text):
+        try:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(text)
+        except tk.TclError:
+            return
+        if self._copy_toast_job:
+            try:
+                self.win.after_cancel(self._copy_toast_job)
+            except tk.TclError:
+                pass
+        self.update_status("✓ 클립보드에 복사했어요.")
+        self._copy_toast_job = self.win.after(1800, lambda: self.update_status())
 
     def drop_topmost(self):
         if self.alive():
@@ -127,22 +304,27 @@ class ChatWindow(Window):
         if not self.alive():
             return
         p = self.pet
+        pal = theme.palette(self.is_dark())
         from petbody import ROLE_LOOK
         icon = ROLE_LOOK.get(p.role, ("", ""))[0]
         who = f"{icon} {p.name} · {self.app.role_label(p)}".strip()
         self.win.title(who)
         self.head.config(text=who)
+        self.update_ai_badge()
+        self.update_status()
         if self.hint_role != p.role:
             self.hint_role = p.role
             for c in self.hints.winfo_children():
                 c.destroy()
             hints = SUPER_HINTS if p.role == SUPER else ROLES[p.role][2]
-            for i, h in enumerate(hints):   # 한 줄에 셋
-                tk.Button(self.hints, text=h.strip(), font=SMALL, relief="groove",
+            for i, h in enumerate(hints):   # 한 줄에 셋 (균등 폭)
+                tk.Button(self.hints, text=h.strip(), font=SMALL, relief="groove", cursor="hand2",
+                          bg=pal["btn_bg"], fg=pal["fg"], activebackground=pal["btn_active"],
                           command=lambda h=h: self.use_hint(h)).grid(row=i // 3, column=i % 3, sticky="ew",
                                                                      padx=(0, 4), pady=1)
             if p.role == SUPER:                               # 친구 보내기: 누르면 화면의 친구 목록
-                mb = tk.Menubutton(self.hints, text="🐾 친구 보내기 ▾", font=SMALL, relief="groove", bg="#eef4ff")
+                mb = tk.Menubutton(self.hints, text="🐾 친구 보내기 ▾", font=SMALL, relief="groove",
+                                   bg=pal["accent_bg"], fg=pal["accent_fg"], cursor="hand2")
                 mb.menu = tk.Menu(mb, tearoff=0, postcommand=lambda mb=mb: self.fill_send_menu(mb.menu))
                 mb["menu"] = mb.menu
                 mb.grid(row=len(hints) // 3, column=len(hints) % 3, sticky="ew", padx=(0, 4), pady=1)
@@ -154,18 +336,20 @@ class ChatWindow(Window):
             for c in self.sugg.winfo_children():
                 c.destroy()
             if sugg and len(sugg) <= 4:                       # 몇 개면 제목과 한 줄에
-                tk.Label(self.sugg, text=title, font=SMALL, fg="#8a4b00").pack(side="left", padx=(0, 4))
+                tk.Label(self.sugg, text=title, font=SMALL, bg=pal["bg"], fg=pal["sugg_fg"]).pack(side="left", padx=(0, 4))
                 for label, send in sugg:
-                    tk.Button(self.sugg, text=label, font=SMALL, relief="groove", bg="#fff4e0",
+                    tk.Button(self.sugg, text=label, font=SMALL, relief="groove", cursor="hand2",
+                              bg=pal["sugg_bg"], fg=pal["sugg_fg"],
                               command=lambda s=send: self.use_hint(s)).pack(side="left", padx=(0, 4), pady=(4, 0))
             elif sugg:                                        # 많으면 제목 아래에 다섯 개씩 줄바꿈
-                tk.Label(self.sugg, text=title, font=SMALL, fg="#8a4b00").pack(anchor="w", pady=(4, 0))
-                box = tk.Frame(self.sugg)
+                tk.Label(self.sugg, text=title, font=SMALL, bg=pal["bg"], fg=pal["sugg_fg"]).pack(anchor="w", pady=(4, 0))
+                box = tk.Frame(self.sugg, bg=pal["bg"])
                 box.pack(fill="x")
                 for c in range(5):
                     box.columnconfigure(c, weight=1, uniform="s")
                 for i, (label, send) in enumerate(sugg):
-                    tk.Button(box, text=label, font=SMALL, relief="groove", bg="#fff4e0",
+                    tk.Button(box, text=label, font=SMALL, relief="groove", cursor="hand2",
+                              bg=pal["sugg_bg"], fg=pal["sugg_fg"],
                               command=lambda s=send: self.use_hint(s)).grid(row=i // 5, column=i % 5, sticky="ew",
                                                                            padx=(0, 4), pady=(2, 0))
         self.log.config(state="normal")
@@ -174,12 +358,20 @@ class ChatWindow(Window):
             if t.startswith("L") and t[1:].isdigit():
                 self.log.tag_delete(t)
         self.links = 0
+        now_hm = time.strftime("%H:%M")
         last = max((i for i, (n, _) in enumerate(p.chat_log) if n is not None), default=-1)
-        for i, (name, text) in enumerate(p.chat_log):
+        for i, item in enumerate(p.chat_log):
+            name, text = item[0], item[1]
+            key = (i, name, text[:24])
+            ts = self.msg_times.setdefault(key, now_hm)
             if name is None:
-                self.log.insert("end", text + "\n", "me")
+                self.log.insert("end", f"{text}  ", "me")
+                self.log.insert("end", f"{ts}\n", ("me", "meta"))
             else:
-                self.log.insert("end", name + "\n", "name")
+                self.log.insert("end", name, "name")
+                self.log.insert("end", f"  {ts}  ", "meta")
+                self.add_link("복사", "copy", lambda txt=text: self.copy_text(txt))
+                self.log.insert("end", "\n", "meta")
                 self.insert_rich(text, numbers=i == last)
         self.log.config(state="disabled")
         self.log.see("end")
@@ -240,6 +432,7 @@ class ChatWindow(Window):
         self.entry.insert(0, said + (" " if said.endswith((":", "：")) else ""))
         self.entry.icursor("end")
         self.entry.focus_set()
+        self.update_autocomplete()
 
     def open_path(self, path):
         path = os.path.expandvars(path)
@@ -253,6 +446,7 @@ class ChatWindow(Window):
         self.entry.delete(0, "end")
         self.entry.insert(0, hint)
         self.entry.focus_set()
+        self.update_autocomplete()
         if not hint.endswith(" "):
             self.send()
 
@@ -289,6 +483,7 @@ class ChatWindow(Window):
         self.entry.delete(0, "end")
         if self.hist_pos < len(sent):
             self.entry.insert(0, sent[self.hist_pos])
+        self.update_autocomplete()
         return "break"
 
     def send(self):
@@ -296,5 +491,6 @@ class ChatWindow(Window):
         self.hist_pos = None
         if text:
             self.entry.delete(0, "end")
+            self.update_autocomplete()
             self.app.chat_send(self.pet, text)
         return "break"

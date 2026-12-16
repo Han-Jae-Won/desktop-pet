@@ -183,9 +183,12 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.root.after(TICK, self.loop)
 
     def welcome(self):
+        if not self.settings.get("welcomed", False):
+            self.open_window("welcome")
+            return
         try:
-            self.tray.notify("펫을 클릭하면 대화, 오른쪽 클릭하면 메뉴예요.\n"
-                             "마우스를 올리면 맡은 일을 알려 줘요. 모르면 '도움말'!", "데스크톱 펫")
+            self.tray.notify("펫을 클릭하면 대화(Ctrl+Alt+C), 오른쪽 클릭하면 메뉴예요.\n"
+                             "단축키는 Ctrl+Alt+K, 명령 팔레트는 Ctrl+Alt+Space!", "데스크톱 펫")
         except Exception:
             pass
 
@@ -395,6 +398,9 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                     w.refresh()
         if self.pomo_phase and self.sec % 5 == 0:
             self.tray.update_menu()            # 트레이 메뉴의 남은 시간 갱신
+        for w in list(self.chats.values()):    # 대화 창 실행 상태 바 갱신
+            if w.alive() and hasattr(w, "update_status"):
+                w.update_status()
 
     # ----- 2. 단축키
     def start_hotkeys(self):
@@ -409,7 +415,9 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             self.hotkeys = None
 
     def on_hotkey(self, key):
-        if key == "P":
+        if key == "C":
+            self.open_super_chat()
+        elif key == "P":
             if self.pomo_phase is None:
                 self.pomo_start(task=self.block_task)    # 지금 시간 블록의 일이 있으면 그 일로
             else:
@@ -435,6 +443,8 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             self.open_window("clip")
         elif key == "T":
             self.open_window("timebox")
+        elif key == "K":
+            self.open_window("shortcuts")
 
     def notify(self, text, title="데스크톱 펫"):
         try:

@@ -1,42 +1,97 @@
 """
-알림 팝업: 할 일 알림·타이머가 울리면 화면 오른쪽 아래에 작은 창을 띄움 (5분 뒤·10분 뒤 미루기 단추).
+알림 팝업: 할 일 알림·타이머·건강 알림이 울리면 커서가 있는 모니터 오른쪽 아래에 작은 창을 띄움.
 
-- 펫을 숨겼거나 펫이 다른 모니터에 있어도 보임
-- 전체 화면(게임·발표) 중에는 띄우지 않고 기다렸다가, 전체 화면이 끝나면 띄움 (트레이 알림은 바로 감)
-- 여러 개면 위로 쌓임, 가장 오래된 것부터 최대 4개
+- 유형별 강조 색(reminder 빨강 / timer 주황 / health 초록 / info 파랑) + 다크 모드 대응
+- 마우스를 올리면 자동 닫힘 타이머가 일시정지되고, 벗어나면 남은 시간만큼 다시 흐름
+- 전체 화면(게임·발표)이나 방해 금지 중에는 기다렸다가 끝나면 띄움
+- 여러 개면 위로 쌓이며(최대 4개), 2개 이상이면 '모두 닫기' 표시
 """
 import time
 import tkinter as tk
 
+import theme
+from winapi import cursor_pos
+
 FONT, SMALL, BOLD = ("Malgun Gothic", 10), ("Malgun Gothic", 9), ("Malgun Gothic", 10, "bold")
 MAX_SHOWN = 4
-WIDTH = 300
+WIDTH = 316
+
+# kind: (아이콘, 라이트 (테두리, 배경, 제목색, 글자색), 다크 (테두리, 배경, 제목색, 글자색))
+STYLES = {
+    "reminder": ("⏰", ("#e0533f", "#fffdf6", "#b03a2e", "#1e2329"), ("#e06655", "#2a2324", "#ff9a8b", "#f0f2f5")),
+    "timer": ("⏱", ("#d9822b", "#fffaf2", "#9c5514", "#1e2329"), ("#e39a4b", "#2b2720", "#ffc680", "#f0f2f5")),
+    "health": ("💧", ("#2e9d5b", "#f4fbf6", "#1e6e3e", "#1e2329"), ("#4cc37b", "#202b24", "#8ce8ae", "#f0f2f5")),
+    "info": ("💬", ("#3b6fd8", "#f6f9ff", "#1f4d9e", "#1e2329"), ("#6aa1ff", "#212633", "#9ec2ff", "#f0f2f5")),
+}
 
 
 class AlertPopup:
-    def __init__(self, mgr, title, text, actions, timeout):
-        self.mgr, self.born = mgr, time.time()
+    def __init__(self, mgr, title, text, actions, timeout, kind="reminder"):
+        self.mgr, self.born, self.kind = mgr, time.time(), kind
+        self.left_ms = int(timeout * 1000) if timeout else 0
+        self.timer_id = None
+        self.timer_started = None
+        dark = mgr.app.is_dark() if hasattr(mgr.app, "is_dark") else False
+        icon, light_c, dark_c = STYLES.get(kind, STYLES["reminder"])
+        border, bg, title_fg, fg = dark_c if dark else light_c
+        p = theme.palette(dark)
+
         root = mgr.app.root
         w = self.win = tk.Toplevel(root)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
-        w.configure(bg="#e0533f")
-        box = tk.Frame(w, bg="#fffdf6", padx=12, pady=10)
+        w.configure(bg=border)
+        box = tk.Frame(w, bg=bg, padx=12, pady=10)
         box.pack(padx=2, pady=2, fill="both")
-        top = tk.Frame(box, bg="#fffdf6")
+        top = tk.Frame(box, bg=bg)
         top.pack(fill="x")
-        tk.Label(top, text="⏰ " + title, font=BOLD, bg="#fffdf6", fg="#b03a2e", anchor="w").pack(side="left")
-        tk.Button(top, text="✕", font=SMALL, relief="flat", bg="#fffdf6", bd=0, cursor="hand2",
-                  command=self.close).pack(side="right")
-        tk.Label(box, text=text, font=FONT, bg="#fffdf6", wraplength=WIDTH - 30, justify="left",
+        tk.Label(top, text=f"{icon} {title}", font=BOLD, bg=bg, fg=title_fg, anchor="w").pack(side="left")
+        tk.Button(top, text="✕", font=SMALL, relief="flat", bg=bg, fg=fg, activebackground=bg,
+                  activeforeground=title_fg, bd=0, cursor="hand2", command=self.close).pack(side="right")
+        self.close_all_btn = tk.Button(top, text="모두 닫기", font=SMALL, relief="flat", bg=bg, fg=p["muted"],
+                                       activebackground=bg, activeforeground=fg, bd=0, cursor="hand2",
+                                       command=mgr.close_all)
+        tk.Label(box, text=text, font=FONT, bg=bg, fg=fg, wraplength=WIDTH - 30, justify="left",
                  anchor="w").pack(fill="x", pady=(6, 8))
-        row = tk.Frame(box, bg="#fffdf6")
+        row = tk.Frame(box, bg=bg)
         row.pack(fill="x")
         for label, fn in actions:
-            tk.Button(row, text=label, font=SMALL, relief="groove", cursor="hand2",
-                      command=lambda f=fn: self.pick(f)).pack(side="right", padx=(4, 0))
-        if timeout:
-            w.after(int(timeout * 1000), self.close)
+            tk.Button(row, text=label, font=SMALL, relief="flat", bg=p["btn_bg"], fg=p["fg"],
+                      activebackground=p["btn_active"], activeforeground=p["fg"],
+                      highlightthickness=1, highlightbackground=p["border"], padx=8, pady=2,
+                      cursor="hand2", command=lambda f=fn: self.pick(f)).pack(side="right", padx=(4, 0))
+        w.bind("<Enter>", self.pause_timer)
+        w.bind("<Leave>", self.resume_timer)
+        self._schedule(self.left_ms)
+
+    def set_multi(self, multi):
+        if not self.alive():
+            return
+        if multi:
+            self.close_all_btn.pack(side="right", padx=(0, 6))
+        else:
+            self.close_all_btn.pack_forget()
+
+    def _schedule(self, ms):
+        if ms <= 0 or not self.alive():
+            return
+        self.timer_started = time.monotonic()
+        self.timer_id = self.win.after(ms, self.close)
+
+    def pause_timer(self, _e=None):
+        if self.timer_id and self.alive():
+            try:
+                self.win.after_cancel(self.timer_id)
+            except tk.TclError:
+                pass
+            self.timer_id = None
+            if self.timer_started is not None:
+                elapsed = int((time.monotonic() - self.timer_started) * 1000)
+                self.left_ms = max(2000, self.left_ms - elapsed)
+
+    def resume_timer(self, _e=None):
+        if self.timer_id is None and self.left_ms > 0 and self.alive():
+            self._schedule(self.left_ms)
 
     def pick(self, fn):
         self.close()
@@ -50,6 +105,12 @@ class AlertPopup:
             return False
 
     def close(self):
+        if self.timer_id and self.alive():
+            try:
+                self.win.after_cancel(self.timer_id)
+            except tk.TclError:
+                pass
+            self.timer_id = None
         try:
             self.win.destroy()
         except tk.TclError:
@@ -63,9 +124,9 @@ class Alerts:
     def __init__(self, app):
         self.app, self.shown, self.waiting = app, [], []
 
-    def show(self, title, text, actions=(), timeout=600):
+    def show(self, title, text, actions=(), timeout=600, kind="reminder"):
         actions = list(actions) or [("확인", None)]
-        item = (title, text, actions, timeout)
+        item = (title, text, actions, timeout, kind)
         if self.blocked():
             self.waiting.append(item)
             del self.waiting[:-10]
@@ -94,14 +155,23 @@ class Alerts:
         self.shown = [p for p in self.shown if p.alive()]
         if not self.shown:
             return
-        l, t, r, b = self.app.work_area(*self.primary_corner())
+        multi = len(self.shown) >= 2
+        l, t, r, b = self.app.work_area(*self.target_point())
         y = b - 12
-        for p in reversed(self.shown):                 # 새것이 아래
+        for idx, p in enumerate(reversed(self.shown)):                 # 새것이 아래
+            p.set_multi(multi and idx == len(self.shown) - 1)          # 맨 위 팝업에 '모두 닫기'
             p.win.update_idletasks()
             h = p.win.winfo_reqheight()
             y -= h
             p.win.geometry(f"{WIDTH}x{h}+{int(r - WIDTH - 12)}+{int(y)}")
             y -= 8
+
+    def target_point(self):
+        """커서가 있는 모니터를 우선 사용 (실패 시 주 모니터)."""
+        cx, cy = cursor_pos()
+        if cx or cy:
+            return cx, cy
+        return self.primary_corner()
 
     def primary_corner(self):
         sw, sh = self.app.root.winfo_screenwidth(), self.app.root.winfo_screenheight()

@@ -117,6 +117,9 @@ class ToolsMixin:
         """로컬 AI 켜기·끄기. 켤 땐 서버에 붙는지 뒤에서 확인하고 결과를 알려 줌."""
         self.settings["llm_on"] = bool(on)
         self.save_settings()
+        for w in list(self.chats.values()):
+            if w.alive() and hasattr(w, "update_ai_badge"):
+                w.update_ai_badge()
         self.tray.update_menu()
         if not on:
             return

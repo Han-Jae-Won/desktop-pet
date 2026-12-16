@@ -85,7 +85,8 @@ class FunMixin:
             if self.settings["alert_popup"]:
                 label = t["label"]
                 self.alerts.show("타이머", msg, [("확인", None),
-                                               ("5분 더", lambda: self.start_timer(300, label, tell=True))], timeout=180)
+                                               ("5분 더", lambda: self.start_timer(300, label, tell=True))],
+                                 timeout=180, kind="timer")
             self.update_sign()                            # 뽀모도로 팻말이 다시 보이게
 
     def timer_status(self):
