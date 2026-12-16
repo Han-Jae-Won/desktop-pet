@@ -1,0 +1,12 @@
+# DesktopPets 런타임 의존성 (Python 3.12+, Windows 11)
+pystray>=0.19.5
+pillow>=10.0.0
+numpy>=1.26.0
+rapidocr>=3.0.0
+
+# exe 빌드 시 필요 (python build.py):
+# pyinstaller>=6.0.0
+
+# 캐릭터 이미지 자르기 도구 전용 (tools/slice_photo.py — 앱 실행에는 불필요):
+# rembg
+# opencv-python

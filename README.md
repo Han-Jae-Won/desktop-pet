@@ -37,7 +37,7 @@ python build.py          # -> dist\DesktopPets.exe
 | `winmove.py` | 보조 창 제목 표시줄 더블클릭 = 다음 모니터로 |
 | `export.py` · `llm.py` · `desk_icons.py` | 캘린더(.ics)·Markdown 내보내기 · 로컬 AI(Ollama·LM Studio) · 바탕화면 아이콘 위치 읽기 |
 | `net.py` | 구글 검색·웹 크롤링·뉴스 (인터넷 사용) |
-| `chatbot.py` | 펫 챗봇: 슈퍼 비서, 담당 펫, 대화 창 |
+| `chatbot.py` · `chat_data.py` · `chat_ui.py` | 펫 챗봇: 규칙 엔진(슈퍼 비서·담당 펫) · 역할/도움말 데이터 · 대화 창 |
 | `chars/` | 1번 그룹 캐릭터 그림 (`tools/slice_chars.py` 로 한 장짜리 이미지에서 잘라 냄), `groups.json` 그룹 목록 |
 | `chars/dino/` | 2번 그룹 '공룡 친구들' 7종 (`tools/make_dinos.py` 로 그림) |
 | `chars/cars/` … `chars/dessert/` | 3~8번 그룹 자동차·로봇·문구·우주·정원·디저트 친구들 각 16종 (`tools/slice_photo.py` 로 `tools/sources/` 사진에서 오려 냄, `pip install rembg` 필요) |

@@ -53,18 +53,23 @@ def find_bash():
     return None
 
 
+_env_lock = threading.Lock()     # exe 환경변수·DLL 디렉터리 일시 변경 보호
+
+
 def popen(args, **kw):
     """exe(PyInstaller)로 묶였을 때 우리 DLL 폴더·변수가 자식 프로그램에 섞이지 않게 실행."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI"))}
     base = getattr(sys, "_MEIPASS", None)
+    if not base:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI"))}
+        return subprocess.Popen(args, env=env, **kw)
     k32 = ctypes.windll.kernel32
-    if base:
+    with _env_lock:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI"))}
         env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not p.startswith(base))
         k32.SetDllDirectoryW(None)
-    try:
-        return subprocess.Popen(args, env=env, **kw)
-    finally:
-        if base:
+        try:
+            return subprocess.Popen(args, env=env, **kw)
+        finally:
             k32.SetDllDirectoryW(ctypes.c_wchar_p(base))
 
 
@@ -75,18 +80,19 @@ def startfile(*args):
     if not base:
         return os.startfile(*args)
     k32 = ctypes.windll.kernel32
-    saved = {k: os.environ[k] for k in list(os.environ) if k.startswith(("_PYI", "_MEI"))}
-    old_path = os.environ.get("PATH", "")
-    for k in saved:
-        del os.environ[k]
-    os.environ["PATH"] = os.pathsep.join(p for p in old_path.split(os.pathsep) if not p.startswith(base))
-    k32.SetDllDirectoryW(None)
-    try:
-        return os.startfile(*args)
-    finally:
-        os.environ["PATH"] = old_path
-        os.environ.update(saved)
-        k32.SetDllDirectoryW(ctypes.c_wchar_p(base))
+    with _env_lock:
+        saved = {k: os.environ[k] for k in list(os.environ) if k.startswith(("_PYI", "_MEI"))}
+        old_path = os.environ.get("PATH", "")
+        for k in saved:
+            del os.environ[k]
+        os.environ["PATH"] = os.pathsep.join(p for p in old_path.split(os.pathsep) if not p.startswith(base))
+        k32.SetDllDirectoryW(None)
+        try:
+            return os.startfile(*args)
+        finally:
+            os.environ["PATH"] = old_path
+            os.environ.update(saved)
+            k32.SetDllDirectoryW(ctypes.c_wchar_p(base))
 
 
 def decode(data):

@@ -18,8 +18,12 @@ user32.FindWindowExW.restype = wt.HWND
 user32.IsWindowVisible.argtypes = [wt.HWND]
 oleaut32.SysFreeString.argtypes = [ctypes.c_void_p]
 
+ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+ole32.CoInitialize.restype = ctypes.c_long
+ole32.CoUninitialize.argtypes = []
+ole32.CoUninitialize.restype = None
+
 OBJID_CLIENT = 0xFFFFFFFC
-ROLE_SYSTEM_LISTITEM = 0x22
 MAX_ICONS = 200
 
 
@@ -69,37 +73,42 @@ def icons():
     lv = desktop_listview()
     if not lv:
         return []
-    ole32.CoInitialize(None)
+    hr = ole32.CoInitialize(None)
+    need_uninit = hr in (0, 1)                       # S_OK / S_FALSE 일 때만 짝 맞춰 해제
     acc = ctypes.c_void_p()
     try:
-        oleacc.AccessibleObjectFromWindow(wt.HWND(lv), wt.DWORD(OBJID_CLIENT), ctypes.byref(IID_IAccessible),
-                                          ctypes.byref(acc))
-    except OSError:
-        return []
-    out = []
-    try:
-        n = ctypes.c_long()
-        _ChildCount(acc, ctypes.byref(n))
-        for i in range(1, min(n.value, MAX_ICONS) + 1):
-            l, t, w, h = ctypes.c_long(), ctypes.c_long(), ctypes.c_long(), ctypes.c_long()
-            try:
-                _Location(acc, ctypes.byref(l), ctypes.byref(t), ctypes.byref(w), ctypes.byref(h), child(i))
-            except OSError:
-                continue
-            if w.value <= 0 or h.value <= 0:
-                continue
-            name = ""
-            bstr = ctypes.c_void_p()
-            try:
-                _Name(acc, child(i), ctypes.byref(bstr))
-                if bstr.value:
-                    name = ctypes.wstring_at(bstr.value)
-            except OSError:
-                pass
-            finally:
-                if bstr.value:
-                    oleaut32.SysFreeString(bstr)
-            out.append((name, (l.value, t.value, l.value + w.value, t.value + h.value)))
+        try:
+            oleacc.AccessibleObjectFromWindow(wt.HWND(lv), wt.DWORD(OBJID_CLIENT), ctypes.byref(IID_IAccessible),
+                                              ctypes.byref(acc))
+        except OSError:
+            return []
+        out = []
+        try:
+            n = ctypes.c_long()
+            _ChildCount(acc, ctypes.byref(n))
+            for i in range(1, min(n.value, MAX_ICONS) + 1):
+                l, t, w, h = ctypes.c_long(), ctypes.c_long(), ctypes.c_long(), ctypes.c_long()
+                try:
+                    _Location(acc, ctypes.byref(l), ctypes.byref(t), ctypes.byref(w), ctypes.byref(h), child(i))
+                except OSError:
+                    continue
+                if w.value <= 0 or h.value <= 0:
+                    continue
+                name = ""
+                bstr = ctypes.c_void_p()
+                try:
+                    _Name(acc, child(i), ctypes.byref(bstr))
+                    if bstr.value:
+                        name = ctypes.wstring_at(bstr.value)
+                except OSError:
+                    pass
+                finally:
+                    if bstr.value:
+                        oleaut32.SysFreeString(bstr)
+                out.append((name, (l.value, t.value, l.value + w.value, t.value + h.value)))
+        finally:
+            _Release(acc)
+        return out
     finally:
-        _Release(acc)
-    return out
+        if need_uninit:
+            ole32.CoUninitialize()

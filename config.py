@@ -45,8 +45,8 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "phrase_on": True,         # 명언·영어 회화·책 제목을 풍선으로
                     "phrase_quote": True, "phrase_english": True, "phrase_book": True,
                     "phrase_sec": 30,          # 몇 초마다
-                    "role_tips": True,
-                    "alert_popup": True,
+                    "role_tips": True,         # 맡은 일을 풍선 도움말로 번갈아 보여 주기
+                    "alert_popup": True,       # 알림·타이머가 울리면 오른쪽 아래 팝업 (미루기 단추)
                     "run_rclick_default": True,   # 실행 담당 펫 오른쪽 클릭 = 기본 프로그램 실행 (Shift+오른쪽 클릭은 메뉴)
                     "role_tag": True,          # 발밑 이름표 (아이콘 + 맡은 일)
                     "role_ring": True,         # 발밑 색 고리 (맡은 일마다 색)
@@ -54,7 +54,7 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "chat_w": 800, "chat_h": 800,   # 대화 창 크기(px)
                     "win_w_pct": 100, "win_h_pct": 100,   # 다른 보조 창 크기(%)
                     "desk_dblclick": True,     # 바탕화면 빈 곳 더블클릭: 펫 멈추기 / 다시 움직이기
-                    "ocr_copy": True,          # 캡처에서 글자를 뽑으면 바로 클립보드에       # 알림·타이머가 울리면 오른쪽 아래 팝업 (미루기 단추)         # 맡은 일을 풍선 도움말로 번갈아 보여 주기
+                    "ocr_copy": True,          # 캡처에서 글자를 뽑으면 바로 클립보드에 복사
                     "battle_on": True,         # 친구끼리 부딪히면 가끔 한판 승부
                     "meeting_on": True,        # 1. 카메라·마이크를 쓰면 회의 중
                     "meeting_mode": "hide",    #    hide(숨기기) / quiet(조용히만)

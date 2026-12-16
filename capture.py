@@ -1,10 +1,10 @@
 """
-화면 캡처: 영역 선택 -> PNG 저장 -> PDF 로 묶기 / 글자 추출(OCR)
+화면 캡처: 영역 선택 -> PNG 저장 -> 주석 표시 / PDF 로 묶기 / 글자 추출(OCR)
 
 - 캡처는 %LOCALAPPDATA%\\DesktopPets\\captures 에 저장. 인터넷을 쓰지 않음
-- OCR 은 윈도우에 들어 있는 글자 인식(Windows.Media.Ocr)을 PowerShell 로 부름 (한국어 우선)
-  · PowerShell 하나를 띄워 두고 다시 씀 (처음 한 번만 느림). 5분 동안 안 쓰면 닫음
-  · 같은 그림을 다시 읽으면 저장해 둔 결과를 바로 돌려줌
+- OCR 은 RapidOCR(PaddleOCR 한국어 PP-OCRv5 모바일 ONNX, ocr_models/)을 우선 사용 (엔진 한 번 올려 계속 씀)
+- RapidOCR 을 쓸 수 없으면 윈도우 내장 OCR(Windows.Media.Ocr)을 PowerShell 워커로 폴백 (5분 미사용 시 자동 종료)
+- 같은 그림을 다시 읽으면 해시 캐시에서 결과를 바로 돌려줌
 """
 import base64
 import ctypes

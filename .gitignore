@@ -13,4 +13,5 @@ ad/bgm.wav
 
 # 기타
 .claude/
+markdown_output/
 *.log
