@@ -79,6 +79,16 @@ class TrayMixin:
                 pystray.MenuItem(lambda i: f"메모 목록...  ({len(self.memos.items)}개)",
                                  act(lambda: self.open_window("memos"))),
                 pystray.Menu.SEPARATOR,
+                pystray.MenuItem("바탕화면 포스트잇", pystray.Menu(
+                    pystray.MenuItem("바탕화면 포스트잇 보이기", act(self.sticky_toggle_all),
+                                     checked=lambda i: bool(getattr(self, "stickies", None) and self.stickies.visible)),
+                    pystray.MenuItem("오늘 할 일 포스트잇 붙이기", act(self.sticky_open_todo)),
+                    pystray.MenuItem("메모 모음 포스트잇 붙이기", act(self.sticky_open_memos)),
+                    pystray.MenuItem(lambda i: "새 메모 포스트잇 붙이기" + hk("sticky"),
+                                     act(lambda: self.sticky_new_memo())),
+                    pystray.MenuItem("포스트잇 가지런히 정렬", act(self.sticky_arrange)),
+                )),
+                pystray.Menu.SEPARATOR,
                 pystray.MenuItem("할 일 알림", pystray.Menu(lambda: self.reminder_menu_items(act))),
             )),
             pystray.MenuItem("뽀모도로 · 건강 · 타이머", pystray.Menu(
@@ -165,12 +175,17 @@ class TrayMixin:
                 pystray.MenuItem("통합 설정...", act(lambda: self.open_window("settings"))),
                 pystray.MenuItem("단축키 지정...", act(lambda: self.open_window("hotkeys"))),
                 pystray.MenuItem("기록 백업 · 복원...", act(lambda: self.open_window("backup"))),
+                pystray.MenuItem("그림 도움말...", act(lambda: self.open_window("help"))),
                 pystray.MenuItem(lambda i: "단축키 · 조작 안내..." + hk("shortcuts"), act(lambda: self.open_window("shortcuts"))),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("화면 테마", pystray.Menu(
-                    *[pystray.MenuItem(label, act(lambda m=m: self.set_theme(m)), radio=True,
-                                       checked=lambda i, m=m: self.settings.get("theme", "auto") == m)
-                      for m, label in (("auto", "Windows 설정 따름 (자동)"), ("light", "라이트"), ("dark", "다크"))])),
+                    *[pystray.MenuItem(theme.THEME_LABELS[m], act(lambda m=m: self.set_theme(m)), radio=True,
+                                       checked=lambda i, m=m: self.settings.get("theme", "high_contrast_dark") == m)
+                      for m in theme.THEME_MODES])),
+                pystray.MenuItem("글자 크기", pystray.Menu(
+                    *[pystray.MenuItem(theme.FONT_SCALE_LABELS[sc], act(lambda sc=sc: self.set_font_scale(sc)), radio=True,
+                                       checked=lambda i, sc=sc: self.settings.get("font_scale", "large") == sc)
+                      for sc in theme.FONT_SCALES])),
                 pystray.MenuItem(lambda i: f"펫 투명도: {self.settings.get('pet_alpha', 100)}%", pystray.Menu(
                     *[pystray.MenuItem(label, act(lambda a=a: self.set_pet_alpha(a)), radio=True,
                                        checked=lambda i, a=a: self.settings.get("pet_alpha", 100) == a)
@@ -184,35 +199,83 @@ class TrayMixin:
                 pystray.MenuItem("Windows 시작 시 실행", act(self.toggle_autostart),
                                  checked=lambda i: autostart_enabled()),
             )),
+            pystray.MenuItem("도움말 (그림 가이드)...", act(lambda: self.open_window("help"))),
             pystray.MenuItem("저작권 안내...", act(lambda: self.open_window("notice"))),
-            pystray.MenuItem("종료", act(self.quit)),
+            pystray.MenuItem("종료 (포스트잇 유지)", act(lambda: self.quit(keep_stickies=True))),
+            pystray.MenuItem("모두 종료 (포스트잇 포함)", act(lambda: self.quit(keep_stickies=False))),
         )
         return pystray.Icon(APP_NAME, tray_icon_image(names=self.char_list()), "데스크톱 펫", menu)
 
-    # ----- 테마 · 투명도
+    # ----- 테마 · 폰트 · 투명도
+    def theme_mode(self):
+        return theme.resolve_theme(self.settings.get("theme", "high_contrast_dark"))
+
     def is_dark(self):
-        return theme.is_dark_mode(self.settings.get("theme", "auto"))
+        return theme.is_dark_mode(self.settings.get("theme", "high_contrast_dark"))
+
+    def font_scale(self):
+        return theme.normalize_font_scale(self.settings.get("font_scale", "large"))
+
+    def font_family(self):
+        return theme.normalize_font_family(self.settings.get("font_family", "auto"))
+
+    def apply_pet_fonts(self):
+        if hasattr(self, "font") and self.font is not None:
+            self.font.configure(**theme.bubble_font_opts(self.font_scale(), self.font_family(), getattr(self, "root", None)))
+        if hasattr(self, "tag_font") and self.tag_font is not None:
+            self.tag_font.configure(**theme.tag_font_opts(self.font_scale(), self.font_family(), getattr(self, "root", None)))
+        try:
+            import petbody
+            petbody._TEXT_W.clear()
+        except Exception:
+            pass
 
     def apply_theme_all(self):
+        self.apply_pet_fonts()
+        for p in getattr(self, "pets", ()):
+            if hasattr(p, "refresh_visuals"):
+                p.refresh_visuals()
+            elif hasattr(p, "refresh_tag"):
+                p.refresh_tag()
         for w in list(self.ui_windows.values()) + list(self.chats.values()):
             if w and w.alive() and hasattr(w, "apply_theme"):
                 w.apply_theme()
+        if getattr(self, "stickies", None):
+            self.stickies.apply_theme()
 
     def set_theme(self, mode):
-        if mode not in ("auto", "light", "dark"):
+        if mode not in theme.THEME_MODES:
             return
         self.settings["theme"] = mode
         self.save_settings()
         self.apply_theme_all()
-        self.tray.update_menu()
+        if hasattr(self, "tray"):
+            self.tray.update_menu()
+
+    def set_font_scale(self, scale):
+        if scale not in theme.FONT_SCALES:
+            return
+        self.settings["font_scale"] = scale
+        self.save_settings()
+        self.apply_theme_all()
+        if hasattr(self, "tray"):
+            self.tray.update_menu()
+
+    def set_font_family(self, family):
+        if family not in theme.FONT_FAMILIES:
+            return
+        self.settings["font_family"] = family
+        self.save_settings()
+        self.apply_theme_all()
+        if hasattr(self, "tray"):
+            self.tray.update_menu()
 
     def cycle_theme(self):
-        order = ("auto", "light", "dark")
-        cur = self.settings.get("theme", "auto")
-        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "auto"
+        order = theme.THEME_MODES
+        cur = self.settings.get("theme", "high_contrast_dark")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else order[0]
         self.set_theme(nxt)
-        labels = {"auto": "자동(Windows 설정)", "light": "라이트 모드", "dark": "다크 모드"}
-        self.notify(f"화면 테마를 '{labels[nxt]}'로 바꿨어요.")
+        self.notify(f"화면 테마를 '{theme.THEME_LABELS[nxt]}'로 바꿨어요.")
 
     def set_pet_alpha(self, pct):
         self.settings["pet_alpha"] = clamp(int(pct), 50, 100)
@@ -253,8 +316,12 @@ class TrayMixin:
             pass
         if s["season"] not in ("auto", "on", "off"):
             s["season"] = "auto"
-        if s["theme"] not in ("auto", "light", "dark"):
-            s["theme"] = "auto"
+        if s["theme"] not in theme.THEME_MODES:
+            s["theme"] = DEFAULT_SETTINGS["theme"]
+        if s["font_scale"] not in theme.FONT_SCALES:
+            s["font_scale"] = DEFAULT_SETTINGS["font_scale"]
+        if s["font_family"] not in theme.FONT_FAMILIES:
+            s["font_family"] = DEFAULT_SETTINGS["font_family"]
         s["pet_alpha"] = clamp(s["pet_alpha"], 50, 100)
         s["break_minutes"] = clamp(s["break_minutes"], 10, 240)
         s["pet_count"] = clamp(s["pet_count"], 0, 20)
@@ -271,6 +338,8 @@ class TrayMixin:
             s["meeting_mode"] = "hide"
         s["goal_pomos"] = clamp(s["goal_pomos"], 0, 30)
         s["typing_min"] = clamp(s["typing_min"], 10, 180)
+        if (s.get("chat_w"), s.get("chat_h")) == (800, 800):
+            s["chat_w"], s["chat_h"] = DEFAULT_SETTINGS["chat_w"], DEFAULT_SETTINGS["chat_h"]
         return s
 
     def save_settings(self):
@@ -312,7 +381,7 @@ class TrayMixin:
                "captures": cap.CaptureWindow, "backup": ex.BackupWindow, "bash": pg.BashWindow,
                "notice": prod.NoticeWindow, "phrases": ph.PhraseWindow,
                "shortcuts": ui_guides.ShortcutWindow, "hotkeys": ui_guides.HotkeyConfigWindow,
-               "welcome": ui_guides.WelcomeWindow}[kind]
+               "welcome": ui_guides.WelcomeWindow, "help": ui_guides.HelpGuideWindow}[kind]
         w = self.ui_windows.get(kind)
         if w and w.alive():
             w.show()
@@ -359,8 +428,11 @@ class TrayMixin:
         if new.get("pet_alpha") != old["pet_alpha"]:
             for p in self.pets:
                 p.apply_alpha()
-        if new.get("theme") != old["theme"]:
+        if (new.get("theme"), new.get("font_scale"), new.get("font_family")) != (
+                old["theme"], old.get("font_scale"), old.get("font_family")):
             self.apply_theme_all()
+        if new.get("sticky_on") != old.get("sticky_on") and getattr(self, "stickies", None):
+            self.stickies.set_visible(new.get("sticky_on", True))
         if (new.get("break_reminder"), new.get("break_minutes")) != (old["break_reminder"], old["break_minutes"]):
             self.next_break = time.time() + self.settings["break_minutes"] * 60
         for kind in HEALTH:                       # 간격을 바꾸면 새로 셈

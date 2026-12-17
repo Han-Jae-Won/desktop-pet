@@ -49,6 +49,8 @@ import fun  # noqa: E402
 import phrases as ph  # noqa: E402
 import productivity as prod  # noqa: E402
 import programs as pg  # noqa: E402
+import sticky  # noqa: E402
+import theme  # noqa: E402
 
 from winapi import (HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, all_monitors,  # noqa: E402
                     enum_windows, fullscreen_monitor, idle_seconds, monitor_info, user32)
@@ -56,7 +58,7 @@ from config import AWAY_SECONDS, BREAK_COUNTS_SECONDS, HEALTH, ROLE_TIP_SECONDS,
 from art import (CROWN, CROWN_PAL, HEART, HEART_PAL, NOTE, NOTE_PAL, SPR_H, STAR, STAR_PAL,  # noqa: E402
                  SLOW_STEP, TICK, build_fx_images, grid_image, trim_char_cache)
 from toys import Ball  # noqa: E402
-from autostart import RESTART_FLAG, already_running, relaunch  # noqa: E402
+from autostart import RESTART_FLAG, already_running, is_main_running, relaunch, release_mutex  # noqa: E402
 from app_tray import TrayMixin  # noqa: E402
 from app_focus import FocusMixin  # noqa: E402
 from app_work import WorkMixin  # noqa: E402
@@ -70,8 +72,9 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
     def __init__(self):
         self.root = tk.Tk()
         self.root.withdraw()
-        self.font = tkfont.Font(family="Malgun Gothic", size=-13, weight="bold")
-        self.tag_font = tkfont.Font(family="Malgun Gothic", size=9, weight="bold")   # 발밑 이름표
+        self.settings = self.load_settings()
+        self.font = tkfont.Font(root=self.root, **theme.bubble_font_opts(self.font_scale(), self.font_family(), self.root))
+        self.tag_font = tkfont.Font(root=self.root, **theme.tag_font_opts(self.font_scale(), self.font_family(), self.root))   # 발밑 이름표
         self.crown_img = grid_image(CROWN, CROWN_PAL, 3)
         self.umbrella_img = grid_image(fun.UMBRELLA, fun.UMBRELLA_PAL, 3)
         self.heart_img = grid_image(HEART, HEART_PAL, 3)
@@ -87,8 +90,8 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.battles = []
         self.visible = True
         self.closed = False
+        self.sticky_only = False
         self.tasks = queue.Queue()        # 트레이 스레드 -> tk 스레드
-        self.settings = self.load_settings()
         self.hat_on = season_now(self.settings["season"])
         self.fullscreen = None            # 전체 화면 창이 있는 모니터 영역
         self.alerts = alerts.Alerts(self)  # 알림 팝업 (미루기 단추)
@@ -122,6 +125,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.sec = 0                       # 1초 단위 카운터
         self.memos = prod.MemoStore()      # 3. 빠른 메모
         self.memo_holder = None            #    메모지를 든 친구
+        self.stickies = sticky.StickyManager(self)  # 바탕화면 포스트잇 (할 일·메모 양방향 연동)
         self.journal = prod.Journal()      # 4. 아침 계획 / 저녁 회고
         self.meeting = False               # 1. 회의 중 (카메라·마이크 사용)
         self.meeting_apps = []
@@ -178,6 +182,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.n = 0
         self.tray = self.make_tray()
         self.tray.run_detached()
+        self.root.after(200, self.stickies.start)        # 바탕화면 포스트잇으로 바로 출발
         self.root.after(1500, self.welcome)
         self.root.after(20000, self.warm_llm)          # 로컬 AI 를 켜 두었으면 모델을 미리 올려 둠
         self.root.after(TICK, self.loop)
@@ -418,7 +423,7 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
     def on_hotkey(self, key):
         alias = {"C": "chat", "P": "pomo", "R": "reminder", "H": "visible", "F": "freeze",
                  "X": "capture", "L": "todo", "S": "stats", "M": "memo", "W": "workset",
-                 "Space": "launcher", "V": "clip", "T": "timebox", "K": "shortcuts"}
+                 "Space": "launcher", "V": "clip", "T": "timebox", "K": "shortcuts", "N": "sticky"}
         aid = alias.get(key, key)
         if aid == "chat":
             self.open_super_chat()
@@ -454,6 +459,8 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             self.open_window("timebox")
         elif aid == "shortcuts":
             self.open_window("shortcuts")
+        elif aid == "sticky":
+            self.sticky_new_memo()
 
     def notify(self, text, title="데스크톱 펫"):
         try:
@@ -616,10 +623,16 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                 return False
         return True
 
-    def quit(self):
+    def quit(self, keep_stickies=True):
         if not getattr(self, "no_save", False):      # 백업을 되살린 뒤 다시 시작할 땐 덮어쓰지 않음
-            self.save()
+            if not getattr(self, "sticky_only", False):
+                self.save()
             self.stats.save(force=True)
+            if getattr(self, "stickies", None):
+                for w in list(self.stickies.windows.values()):
+                    if w and w.alive() and w.rec.get("kind") == "memo":
+                        w._flush_memo_edit()
+                self.stickies.save()
         if self.bash_job:
             self.bash_job.kill()
         self.stop_net()
@@ -632,10 +645,79 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
             pass
         self.closed = True
         try:
-            self.tray.stop()
+            if getattr(self, "tray", None):
+                self.tray.stop()
         except Exception:
             pass
-        self.root.destroy()
+        self.tray = None
+
+        # 펫 종료 시 열려 있는 바탕화면 포스트잇은 그대로 유지 (포스트잇 전용 모드 전환)
+        stickies = getattr(self, "stickies", None)
+        has_open_stickies = bool(
+            keep_stickies and stickies and stickies.visible
+            and any(w and w.alive() for w in stickies.windows.values())
+        )
+        if has_open_stickies and not getattr(self, "sticky_only", False):
+            self._enter_sticky_only()
+            return
+
+        if stickies:
+            stickies.close_all()
+        release_mutex()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def _enter_sticky_only(self):
+        """펫·트레이·보조 창만 정리하고 바탕화면 포스트잇은 깜빡임 없이 그대로 유지."""
+        self.sticky_only = True
+        for p in list(self.pets):
+            try:
+                p.destroy()
+            except Exception:
+                pass
+        self.pets.clear()
+        for b in list(self.balls):
+            try:
+                b.win.destroy()
+            except Exception:
+                pass
+        self.balls.clear()
+        self.battles.clear()
+        for w in list(self.chats.values()) + list(self.ui_windows.values()):
+            if w and w.alive():
+                try:
+                    w.close()
+                except Exception:
+                    pass
+        self.chats.clear()
+        self.ui_windows.clear()
+        # 새 DesktopPets.exe 실행이 막히지 않도록 단일 실행 뮤텍스 해제
+        release_mutex()
+        self.root.after(500, self._sticky_only_watch)
+
+    def _sticky_only_watch(self):
+        """포스트잇 전용 모드 감시: 모두 닫히거나 새 펫 앱이 켜지면 깔끔히 종료."""
+        if not self.sticky_only:
+            return
+        stickies = getattr(self, "stickies", None)
+        alive_any = bool(stickies and any(w and w.alive() for w in stickies.windows.values()))
+        if not alive_any or is_main_running():
+            self.quit(keep_stickies=False)
+            return
+        self.root.after(500, self._sticky_only_watch)
+
+    def relaunch_from_sticky(self):
+        """포스트잇 우클릭 메뉴에서 데스크톱 펫 본체를 다시 실행."""
+        if getattr(self, "stickies", None):
+            for w in list(self.stickies.windows.values()):
+                if w and w.alive() and w.rec.get("kind") == "memo":
+                    w._flush_memo_edit()
+            self.stickies.save()
+        self.stats.save(force=True)
+        if relaunch():
+            self.quit(keep_stickies=False)
 
     def toggle_freeze(self, on=None):
         """펫·공·눈을 멈추거나 다시 움직임 (바탕화면 빈 곳 더블클릭, 트레이 메뉴)."""
@@ -662,13 +744,14 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
     def restart(self):
         """기록을 지금 메모리 것으로 덮어쓰지 않고 앱을 다시 시작 (백업 복원 뒤)."""
         self.no_save = True
-        for st in (self.todos, self.memos, self.journal, self.habits, self.launcher, self.phrases, self.programs):
+        for st in (self.todos, self.memos, self.journal, self.habits, self.launcher,
+                   self.phrases, self.programs, self.stickies):
             st.save = lambda *a, **k: None                # 끝나는 동안 저장 막기
         self.save_settings = self.save_reminders = lambda *a, **k: None
         self.stats.save = lambda *a, **k: None
         if not relaunch():
             self.notify("다시 시작하지 못했어요. 앱을 직접 다시 켜 주세요.")
-        self.quit()
+        self.quit(keep_stickies=False)
 
     def run(self):
         self.root.mainloop()

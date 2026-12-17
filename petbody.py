@@ -8,6 +8,7 @@ from PIL import Image, ImageTk
 
 import chatbot as bot
 import phrases as ph
+import theme
 
 from winapi import (GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, all_monitors, monitor_at, monitor_info, user32, window_rect)
@@ -293,10 +294,15 @@ class Pet:
                 elif self.sign:
                     self.draw_sign()
 
-    def draw_box(self, text, fill, line, textcolor):
+    def _theme_mode(self):
+        return self.app.theme_mode() if hasattr(self.app, "theme_mode") else theme.resolve_theme("high_contrast_dark")
+
+    def draw_box(self, text, fill, line, textcolor, outline_w=None):
         """말풍선/팻말 공용: 머리 쪽에 상자를 그리고 (아이템들, 상자 폭) 반환.
         긴 글은 여러 줄로 줄바꿈하고, 공간이 모자라면 마지막 줄을 '…'로 줄임."""
         font = self.app.font
+        if outline_w is None:
+            outline_w = 3 if theme.is_high_contrast(self._theme_mode()) else 2
         o = self.orient()
         below = o == "ceil"                       # 천장에선 말풍선이 아래로
         if o == "floor":
@@ -313,23 +319,23 @@ class Pet:
         lines = [s for part in text.split("\n") for s in wrap_text(part, font, self.cw - 24, most)]
         if len(lines) > most:
             lines = wrap_text(" ".join(lines), font, self.cw - 24, most)
-        bw = max(font.measure(s) for s in lines) + 18
-        bh = lh * len(lines) + 8
+        bw = max(font.measure(s) for s in lines) + 22
+        bh = lh * len(lines) + 12
         x0 = clamp(cx - bw / 2, 2, self.cw - 2 - bw)
         x1 = x0 + bw
-        tx = clamp(cx, x0 + 9, x1 - 9)
+        tx = clamp(cx, x0 + 10, x1 - 10)
         if below:
             y0 = edge + 8
-            y1, ty, tip = y0 + bh, y0 + 1, y0 - 6
+            y1, ty, tip = y0 + bh, y0 + 1, y0 - 7
         else:
             y1 = edge - 8
-            y0, ty, tip = y1 - bh, y1 - 1, y1 + 6
+            y0, ty, tip = y1 - bh, y1 - 1, y1 + 7
         c = self.canvas
         items = [
-            c.create_rectangle(x0, y0, x1, y1, fill=fill, outline=line, width=2),
-            c.create_polygon(tx - 5, ty, tx + 5, ty, tx, tip, fill=fill, outline=line, width=2),
-            c.create_rectangle(tx - 4, min(ty, ty + (2 if below else -2)),
-                               tx + 4, max(ty, ty + (2 if below else -2)),
+            c.create_rectangle(x0, y0, x1, y1, fill=fill, outline=line, width=outline_w),
+            c.create_polygon(tx - 6, ty, tx + 6, ty, tx, tip, fill=fill, outline=line, width=outline_w),
+            c.create_rectangle(tx - 5, min(ty, ty + (3 if below else -3)),
+                               tx + 5, max(ty, ty + (3 if below else -3)),
                                fill=fill, outline=""),
             c.create_text((x0 + x1) / 2, (y0 + y1) / 2, text="\n".join(lines), font=font,
                           fill=textcolor, justify="center"),
@@ -357,7 +363,8 @@ class Pet:
         self.pages = []
         self.clear_bubble()
         self.hide_sign()                          # 말하는 동안 팻말은 잠깐 내림
-        self.bubble, self.bubble_w = self.draw_box(text, "white", "#3a2a20", "#3a2a20")
+        p = theme.palette(self._theme_mode())
+        self.bubble, self.bubble_w = self.draw_box(text, p["bubble_bg"], p["bubble_border"], p["bubble_fg"])
         self.bubble_text = text
         self.bubble_ticks = ticks
 
@@ -422,7 +429,8 @@ class Pet:
     def draw_sign(self):
         self.hide_sign()
         text, color = self.sign
-        self.sign_items, _ = self.draw_box(text, color, "#3a2a20", "white")
+        p = theme.palette(self._theme_mode())
+        self.sign_items, _ = self.draw_box(text, color, p["sign_border"], p["sign_fg"])
 
     def hide_sign(self):
         for i in self.sign_items:
@@ -648,7 +656,11 @@ class Pet:
         label = ("슈퍼 비서" if self.role == bot.SUPER else bot.ROLES[self.role][0])
         text = f"{icon} {label}" + (f" · {self.nick}" if self.nick else "") + (" ❄" if self.frozen else "") \
             + (" 📌" if self.stay else "")
-        key = (text, color, s.get("role_tag"), s.get("role_ring"), self.sw)
+        mode = self._theme_mode()
+        p = theme.palette(mode)
+        hc = theme.is_high_contrast(mode)
+        key = (text, color, s.get("role_tag"), s.get("role_ring"), self.sw,
+               mode, s.get("font_scale"), s.get("font_family"))
         c = self.tag_cv
         if key != self.tag_key:
             self.tag_key = key
@@ -657,17 +669,19 @@ class Pet:
             ring_w = int(self.sw * 0.85)
             if text not in _TEXT_W:
                 _TEXT_W[text] = font.measure(text)
-            tw = _TEXT_W[text] + 16 if s.get("role_tag") else 0
-            width = max(ring_w, tw) + 4
+            tw = _TEXT_W[text] + 20 if s.get("role_tag") else 0
+            pill_h = max(20, font.metrics("linespace") + 6)
+            width = max(ring_w, tw) + 6
             y = 0
             if s.get("role_ring"):
                 c.create_oval((width - ring_w) / 2, 1, (width + ring_w) / 2, 11, outline=color, width=3)
                 y = 9
             if s.get("role_tag"):
                 x0 = (width - tw) / 2
-                c.create_rectangle(x0, y + 2, x0 + tw, y + 20, fill=color, outline="#ffffff", width=1)
-                c.create_text(width / 2, y + 11, text=text, font=font, fill="#ffffff")
-                y += 22
+                c.create_rectangle(x0, y + 2, x0 + tw, y + 2 + pill_h, fill=color,
+                                   outline=p["tag_outline"], width=2 if hc else 1)
+                c.create_text(width / 2, y + 2 + pill_h / 2, text=text, font=font, fill="#ffffff")
+                y += pill_h + 5
             c.config(width=width, height=max(y, 12))
             self.tag_size = (width, max(y, 12))
             self.tag_geo = None
@@ -688,6 +702,16 @@ class Pet:
     def refresh_tag(self):
         self.tag_key = None
         self.update_tag()
+
+    def refresh_visuals(self):
+        """테마/글자 크기 변경 시 이름표·말풍선·팻말을 즉시 다시 그림."""
+        self.refresh_tag()
+        if self.bubble and self.bubble_text:
+            ticks, hint, pages = self.bubble_ticks, self.bubble_hint, list(self.pages)
+            self.say(self.bubble_text, ticks, hint=hint)
+            self.pages = pages
+        elif self.sign and self.sign_items:
+            self.draw_sign()
 
     # ----- 마우스를 올리면 맡은 일 설명
     def hover_start(self, e=None):
@@ -1783,14 +1807,21 @@ class Pet:
         add = m.add_command
         if r == bot.SUPER:
             add(label="  ▸ 오늘 브리핑", command=lambda: self.chat_with("오늘 브리핑", send=True))
+            add(label="  ▸ 📌 오늘 할 일 포스트잇", command=app.sticky_open_todo)
+            add(label="  ▸ 📝 메모 모음 포스트잇", command=app.sticky_open_memos)
+            add(label="  ▸ + 새 메모 포스트잇", command=lambda: app.sticky_new_memo())
             add(label="  ▸ 모두 모여!", command=lambda: self.chat_with("모두 모여!", send=True))
+            add(label="  ▸ 📖 그림 도움말", command=lambda: app.open_window("help"))
             add(label="  ▸ 도움말 보기", command=lambda: self.chat_with("도움말", send=True))
         elif r == "todo":
             add(label="  ▸ 할 일 추가...", command=lambda: self.chat_with("할 일 추가: "))
             add(label=f"  ▸ 할 일 목록 ({len(app.todos.pending())}개 남음)", command=lambda: self.chat_with("할 일 목록", send=True))
+            add(label="  ▸ 📌 바탕화면 할 일 포스트잇", command=app.sticky_open_todo)
             add(label="  ▸ 할 일 창 열기", command=lambda: app.open_window("todo"))
         elif r == "memo":
             add(label="  ▸ 빠른 메모...", command=lambda: app.open_window("memo"))
+            add(label="  ▸ 📝 바탕화면 메모 모음 포스트잇", command=app.sticky_open_memos)
+            add(label="  ▸ + 새 메모 포스트잇", command=lambda: app.sticky_new_memo())
             add(label=f"  ▸ 메모 목록 ({len(app.memos.items)}개)", command=lambda: app.open_window("memos"))
             add(label="  ▸ 메모 찾기...", command=lambda: self.chat_with("메모 찾기 "))
         elif r == "reminder":

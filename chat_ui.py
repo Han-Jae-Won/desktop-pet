@@ -67,7 +67,7 @@ class ChatWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(360, 320)
+        w.minsize(480, 400)
         # ----- 상단 헤더 + 툴바
         header = tk.Frame(w, padx=12, pady=8)
         header.pack(fill="x")
@@ -78,6 +78,8 @@ class ChatWindow(Window):
         self.ai_btn.pack(side="right", padx=(4, 0))
         tk.Button(header, text="지우기", font=SMALL, relief="groove", cursor="hand2",
                   padx=6, command=self.clear_chat).pack(side="right", padx=(4, 0))
+        tk.Button(header, text="그림 도움말", font=SMALL, relief="groove", cursor="hand2",
+                  padx=6, command=lambda: self.app.open_window("help")).pack(side="right", padx=(4, 0))
         tk.Button(header, text="도움말", font=SMALL, relief="groove", cursor="hand2",
                   padx=6, command=lambda: self.use_hint("도움말")).pack(side="right")
 
@@ -111,8 +113,8 @@ class ChatWindow(Window):
         box.pack(fill="both", expand=True)
         sb = tk.Scrollbar(box, orient="vertical")
         sb.pack(side="right", fill="y")
-        self.log = tk.Text(box, font=FONT, width=42, height=15, wrap="word", state="disabled", bg="#fafafa",
-                           relief="flat", padx=10, pady=8, spacing3=4, yscrollcommand=sb.set)
+        self.log = tk.Text(box, font=FONT, width=58, height=20, wrap="word", state="disabled", bg="#fafafa",
+                           relief="flat", padx=14, pady=10, spacing1=2, spacing2=2, spacing3=5, yscrollcommand=sb.set)
         self.log.pack(side="left", fill="both", expand=True)
         sb.config(command=self.log.yview)
         if not self.pet.chat_log:
@@ -124,18 +126,34 @@ class ChatWindow(Window):
         super().apply_theme()
         self.apply_log_tags()
         self.update_ai_badge()
-        self.update_status()
+        self.status_shown = None
+        self.ac_shown = None
+        self.hint_role = None
+        self.sugg_shown = None
+        self.refresh()
+        self.update_autocomplete()
 
     def apply_log_tags(self):
-        p = theme.palette(self.is_dark())
-        self.log.configure(bg=p["surface"], fg=p["fg"])
-        self.log.tag_configure("me", justify="right", foreground=p["chat_me"], lmargin1=60, lmargin2=60)
-        self.log.tag_configure("pet", foreground=p["chat_pet"], rmargin=40, lmargin2=10)
-        self.log.tag_configure("name", foreground=p["chat_name"], font=SMALL)
-        self.log.tag_configure("meta", foreground=p["muted"], font=SMALL)
-        self.log.tag_configure("copy", foreground=p["muted"], font=SMALL, underline=True)
-        self.log.tag_configure("url", foreground=p["chat_url"], underline=True)
-        self.log.tag_configure("cmd", foreground=p["chat_cmd"], underline=True)
+        mode = self.theme_mode()
+        scale, fam = self.font_scale(), self.font_family()
+        p = theme.palette(mode)
+        chat_f = theme.font_spec("chat", scale, fam, self.win)
+        chat_bold = (chat_f[0], chat_f[1], "bold")
+        small_f = theme.font_spec("small", scale, fam, self.win)
+        bold_f = theme.font_spec("bold", scale, fam, self.win)
+        mono_f = theme.font_spec("mono", scale, fam, self.win)
+        self.log.configure(bg=p["surface"], fg=p["fg"], font=chat_f)
+        self.log.tag_configure("me", justify="right", foreground=p["chat_me"], background=p["chat_me_bg"],
+                               font=chat_bold, lmargin1=56, lmargin2=56, rmargin=6, spacing1=4, spacing3=4)
+        self.log.tag_configure("pet", foreground=p["chat_pet"], font=chat_f, rmargin=36, lmargin2=10)
+        self.log.tag_configure("name", foreground=p["chat_name"], font=bold_f, spacing1=6)
+        self.log.tag_configure("head", foreground=p["chat_head"], font=chat_bold, spacing1=4)
+        self.log.tag_configure("code", foreground=p["term_cmd"] if theme.is_dark_mode(mode) else p["accent_fg"],
+                               background=p["chat_code_bg"], font=mono_f)
+        self.log.tag_configure("meta", foreground=p["muted"], font=small_f)
+        self.log.tag_configure("copy", foreground=p["accent_fg"], font=small_f, underline=True)
+        self.log.tag_configure("url", foreground=p["chat_url"], font=chat_bold, underline=True)
+        self.log.tag_configure("cmd", foreground=p["chat_cmd"], font=chat_bold, underline=True)
 
     def on_entry_escape(self, _e=None):
         """입력 칸에 글이 있으면 비우고, 이미 비어 있으면 창을 닫음."""
@@ -162,7 +180,7 @@ class ChatWindow(Window):
         if not self.alive() or not hasattr(self, "ai_btn"):
             return
         on = bool(self.app.settings.get("llm_on"))
-        p = theme.palette(self.is_dark())
+        p = theme.palette(self.theme_mode())
         if on:
             self.ai_btn.config(text="🤖 AI ON", bg=p["accent_bg"], fg=p["accent_fg"])
         else:
@@ -196,15 +214,16 @@ class ChatWindow(Window):
         self.status_shown = state
         for c in self.status_bar.winfo_children():
             c.destroy()
-        p = theme.palette(self.is_dark())
+        p = theme.palette(self.theme_mode())
+        small_f = theme.font_spec("small", self.font_scale(), self.font_family(), self.win)
         if toast:
-            tk.Label(self.status_bar, text=toast, font=SMALL, bg=p["bg"], fg=p["ok"]).pack(side="left", pady=(2, 2))
+            tk.Label(self.status_bar, text=toast, font=small_f, bg=p["bg"], fg=p["ok"]).pack(side="left", pady=(2, 2))
         elif work:
             label, stop_fn = work
-            tk.Label(self.status_bar, text="⏳ " + label, font=SMALL, bg=p["bg"], fg=p["accent_fg"]).pack(
+            tk.Label(self.status_bar, text="⏳ " + label, font=small_f, bg=p["bg"], fg=p["accent_fg"]).pack(
                 side="left", pady=(2, 2))
             if stop_fn:
-                tk.Button(self.status_bar, text="중지", font=SMALL, relief="groove", cursor="hand2",
+                tk.Button(self.status_bar, text="중지", font=small_f, relief="groove", cursor="hand2",
                           bg=p["btn_bg"], fg=p["warn"], padx=6,
                           command=lambda fn=stop_fn: (fn(), self.update_status("중지를 요청했어요."))).pack(
                     side="right", pady=(2, 2))
@@ -220,10 +239,11 @@ class ChatWindow(Window):
             c.destroy()
         if not matches:
             return
-        p = theme.palette(self.is_dark())
-        tk.Label(self.ac_bar, text="추천:", font=SMALL, bg=p["bg"], fg=p["muted"]).pack(side="left", padx=(0, 4), pady=(0, 4))
+        p = theme.palette(self.theme_mode())
+        small_f = theme.font_spec("small", self.font_scale(), self.font_family(), self.win)
+        tk.Label(self.ac_bar, text="추천:", font=small_f, bg=p["bg"], fg=p["muted"]).pack(side="left", padx=(0, 4), pady=(0, 4))
         for cmd in matches:
-            tk.Button(self.ac_bar, text=cmd, font=SMALL, relief="groove", cursor="hand2",
+            tk.Button(self.ac_bar, text=cmd, font=small_f, relief="groove", cursor="hand2",
                       bg=p["surface_alt"], fg=p["fg"], activebackground=p["btn_active"],
                       command=lambda s=cmd: self.use_example(s)).pack(side="left", padx=(0, 4), pady=(0, 4))
 
@@ -254,7 +274,7 @@ class ChatWindow(Window):
     def chat_size(self, area):
         s = self.app.settings
         l, t, r, b = area
-        return min(s.get("chat_w", 800), r - l - 20), min(s.get("chat_h", 800), b - t - 20)
+        return min(s.get("chat_w", 980), r - l - 20), min(s.get("chat_h", 900), b - t - 20)
 
     def apply_chat_size(self):
         x, y = self.pet.center()
@@ -304,7 +324,8 @@ class ChatWindow(Window):
         if not self.alive():
             return
         p = self.pet
-        pal = theme.palette(self.is_dark())
+        pal = theme.palette(self.theme_mode())
+        small_f = theme.font_spec("small", self.font_scale(), self.font_family(), self.win)
         from petbody import ROLE_LOOK
         icon = ROLE_LOOK.get(p.role, ("", ""))[0]
         who = f"{icon} {p.name} · {self.app.role_label(p)}".strip()
@@ -318,12 +339,12 @@ class ChatWindow(Window):
                 c.destroy()
             hints = SUPER_HINTS if p.role == SUPER else ROLES[p.role][2]
             for i, h in enumerate(hints):   # 한 줄에 셋 (균등 폭)
-                tk.Button(self.hints, text=h.strip(), font=SMALL, relief="groove", cursor="hand2",
+                tk.Button(self.hints, text=h.strip(), font=small_f, relief="groove", cursor="hand2",
                           bg=pal["btn_bg"], fg=pal["fg"], activebackground=pal["btn_active"],
                           command=lambda h=h: self.use_hint(h)).grid(row=i // 3, column=i % 3, sticky="ew",
                                                                      padx=(0, 4), pady=1)
             if p.role == SUPER:                               # 친구 보내기: 누르면 화면의 친구 목록
-                mb = tk.Menubutton(self.hints, text="🐾 친구 보내기 ▾", font=SMALL, relief="groove",
+                mb = tk.Menubutton(self.hints, text="🐾 친구 보내기 ▾", font=small_f, relief="groove",
                                    bg=pal["accent_bg"], fg=pal["accent_fg"], cursor="hand2")
                 mb.menu = tk.Menu(mb, tearoff=0, postcommand=lambda mb=mb: self.fill_send_menu(mb.menu))
                 mb["menu"] = mb.menu
@@ -336,19 +357,19 @@ class ChatWindow(Window):
             for c in self.sugg.winfo_children():
                 c.destroy()
             if sugg and len(sugg) <= 4:                       # 몇 개면 제목과 한 줄에
-                tk.Label(self.sugg, text=title, font=SMALL, bg=pal["bg"], fg=pal["sugg_fg"]).pack(side="left", padx=(0, 4))
+                tk.Label(self.sugg, text=title, font=small_f, bg=pal["bg"], fg=pal["sugg_fg"]).pack(side="left", padx=(0, 4))
                 for label, send in sugg:
-                    tk.Button(self.sugg, text=label, font=SMALL, relief="groove", cursor="hand2",
+                    tk.Button(self.sugg, text=label, font=small_f, relief="groove", cursor="hand2",
                               bg=pal["sugg_bg"], fg=pal["sugg_fg"],
                               command=lambda s=send: self.use_hint(s)).pack(side="left", padx=(0, 4), pady=(4, 0))
             elif sugg:                                        # 많으면 제목 아래에 다섯 개씩 줄바꿈
-                tk.Label(self.sugg, text=title, font=SMALL, bg=pal["bg"], fg=pal["sugg_fg"]).pack(anchor="w", pady=(4, 0))
+                tk.Label(self.sugg, text=title, font=small_f, bg=pal["bg"], fg=pal["sugg_fg"]).pack(anchor="w", pady=(4, 0))
                 box = tk.Frame(self.sugg, bg=pal["bg"])
                 box.pack(fill="x")
                 for c in range(5):
                     box.columnconfigure(c, weight=1, uniform="s")
                 for i, (label, send) in enumerate(sugg):
-                    tk.Button(box, text=label, font=SMALL, relief="groove", cursor="hand2",
+                    tk.Button(box, text=label, font=small_f, relief="groove", cursor="hand2",
                               bg=pal["sugg_bg"], fg=pal["sugg_fg"],
                               command=lambda s=send: self.use_hint(s)).grid(row=i // 5, column=i % 5, sticky="ew",
                                                                            padx=(0, 4), pady=(2, 0))
@@ -384,8 +405,16 @@ class ChatWindow(Window):
             stripped = line.strip()
             if stripped in EXAMPLE_HEADS:
                 examples = True
+                self.log.insert("end", line + "\n", ("pet", "head"))
+                continue
             elif not stripped:
                 examples = False
+            if stripped.startswith(("── ", "■ ", "▶ ")) or (stripped.startswith("[") and stripped.endswith("]") and len(stripped) <= 32):
+                self.log.insert("end", line + "\n", ("pet", "head"))
+                continue
+            if stripped.startswith("$ "):
+                self.log.insert("end", line + "\n", ("pet", "code"))
+                continue
             if examples and stripped.startswith("· "):
                 body = stripped[2:]
                 said = re.split(r"\s{2,}→|\s→\s", body)[0].strip()
@@ -409,13 +438,26 @@ class ChatWindow(Window):
         pos = 0
         for m in LINK_RE.finditer(line):
             target = m.group(0).rstrip(".,)]}'\"…”’>")
-            self.log.insert("end", line[pos:m.start()], "pet")
+            self._insert_text_with_code(line[pos:m.start()])
             if target.lower().startswith(("http://", "https://")):
                 self.add_link(target, "url", lambda u=target: net.open_url(u))
             else:
                 self.add_link(target, "url", lambda p=target: self.open_path(p))
             pos = m.start() + len(target)
-        self.log.insert("end", line[pos:], "pet")
+        self._insert_text_with_code(line[pos:])
+
+    def _insert_text_with_code(self, chunk):
+        if "`" not in chunk:
+            self.log.insert("end", chunk, "pet")
+            return
+        pos = 0
+        for m in re.finditer(r"`([^`\n]+)`", chunk):
+            if m.start() > pos:
+                self.log.insert("end", chunk[pos:m.start()], "pet")
+            self.log.insert("end", f" {m.group(1)} ", ("pet", "code"))
+            pos = m.end()
+        if pos < len(chunk):
+            self.log.insert("end", chunk[pos:], "pet")
 
     def add_link(self, text, style, action):
         tag = f"L{self.links}"

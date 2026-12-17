@@ -583,7 +583,8 @@ class FocusMixin:
                 self.stats.save(force=True)
                 prod.weekly_report(self.stats, self.journal, self.settings["goal_pomos"],
                                    self.settings["workday_weekdays"], habits=self.habits,
-                                   health_goals=(self.settings["water_goal"], self.settings["stretch_goal"]))
+                                   health_goals=(self.settings["water_goal"], self.settings["stretch_goal"]),
+                                   theme_mode=self.theme_mode(), font_scale=self.font_scale())
                 self.notify("이번 주 리포트를 만들었어요. 트레이 → '이번 주 리포트 열기'로 볼 수 있어요.",
                             "데스크톱 펫 - 주간 리포트")
             except Exception:

@@ -5,6 +5,7 @@
 - WelcomeWindow: 최초 실행 시 1회 표시되는 시작 가이드
 """
 import tkinter as tk
+from tkinter import ttk
 
 import productivity as prod
 import theme
@@ -90,6 +91,8 @@ class ShortcutWindow(Window):
 
         bar = tk.Frame(body)
         bar.pack(fill="x", pady=(14, 0))
+        tk.Button(bar, text="그림 도움말", font=FONT, cursor="hand2",
+                  command=lambda: self.app.open_window("help")).pack(side="left", padx=(0, 6))
         tk.Button(bar, text="단축키 지정...", font=FONT, cursor="hand2", bg="#eef4ff",
                   command=lambda: self.app.open_window("hotkeys")).pack(side="left", padx=(0, 6))
         tk.Button(bar, text="통합 설정 열기", font=FONT, cursor="hand2",
@@ -97,10 +100,16 @@ class ShortcutWindow(Window):
         tk.Button(bar, text="닫기", font=FONT, width=8, cursor="hand2", command=self.close).pack(side="right")
         self.refresh()
 
+    def apply_theme(self):
+        super().apply_theme()
+        self.refresh()
+
     def refresh(self):
         if not self.alive():
             return
-        pal = theme.palette(self.is_dark())
+        pal = theme.palette(self.theme_mode())
+        f_bold = theme.font_spec("bold", self.font_scale(), self.font_family(), self.win)
+        f_body = theme.font_spec("body", self.font_scale(), self.font_family(), self.win)
         for c in self.grid_box.winfo_children():
             c.destroy()
         bindings = self.app.hotkey_bindings() if hasattr(self.app, "hotkey_bindings") else prod.resolve_hotkeys()
@@ -112,9 +121,9 @@ class ShortcutWindow(Window):
             combo = bindings.get(aid, "")
             badge = combo or "(사용 안 함)"
             fg = pal["warn"] if aid in fails else (pal["muted"] if not combo else pal["chat_url"])
-            tk.Label(cell, text=badge, font=BOLD, width=16, anchor="w", bg=pal["bg"], fg=fg).pack(side="left")
+            tk.Label(cell, text=badge, font=f_bold, width=16, anchor="w", bg=pal["bg"], fg=fg).pack(side="left")
             note = f"{desc} (충돌)" if aid in fails else desc
-            tk.Label(cell, text=note, font=FONT, anchor="w", bg=pal["bg"], fg=pal["fg"]).pack(side="left")
+            tk.Label(cell, text=note, font=f_body, anchor="w", bg=pal["bg"], fg=pal["fg"]).pack(side="left")
 
 
 class HotkeyConfigWindow(Window):
@@ -163,7 +172,7 @@ class HotkeyConfigWindow(Window):
         w.bind("<KeyPress>", self.on_key)
 
     def _refresh_btn(self, aid):
-        pal = theme.palette(self.is_dark())
+        pal = theme.palette(self.theme_mode())
         btn = self.btns[aid]
         if self.recording == aid:
             btn.config(text="키를 누르세요…", bg=pal["sugg_bg"], fg=pal["sugg_fg"])
@@ -294,17 +303,28 @@ class WelcomeWindow(Window):
             tk.Radiobutton(gbox, text=label, value=gid, variable=self.group_var, font=SMALL,
                            command=lambda g=gid: self.app.set_group(g)).grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 10))
 
-        # 테마 빠른 선택
-        tk.Label(body, text="화면 테마", font=BOLD).pack(anchor="w", pady=(10, 4))
-        self.theme_var = tk.StringVar(value=self.app.settings.get("theme", "auto"))
+        # 테마 · 글자 크기 빠른 선택
+        tk.Label(body, text="화면 테마 · 글자 크기", font=BOLD).pack(anchor="w", pady=(10, 4))
+        self.theme_var = tk.StringVar(value=self.app.settings.get("theme", "high_contrast_dark"))
         tbox = tk.Frame(body)
         tbox.pack(anchor="w")
-        for val, label in (("auto", "Windows 설정 따름"), ("light", "라이트"), ("dark", "다크")):
+        for i, (val, label) in enumerate((("high_contrast_dark", "고대비 다크"),
+                                          ("high_contrast_light", "고대비 라이트"),
+                                          ("dark", "다크"), ("light", "라이트"), ("auto", "자동"))):
             tk.Radiobutton(tbox, text=label, value=val, variable=self.theme_var, font=SMALL,
-                           command=lambda v=val: self.app.set_theme(v)).pack(side="left", padx=(0, 12))
+                           command=lambda v=val: self.app.set_theme(v)).grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 12))
+        self.scale_var = tk.StringVar(value=self.app.settings.get("font_scale", "large"))
+        sbox = tk.Frame(body)
+        sbox.pack(anchor="w", pady=(4, 0))
+        for val, label in (("normal", "글자 보통"), ("large", "글자 크게 (추천)"), ("xlarge", "글자 아주 크게")):
+            tk.Radiobutton(sbox, text=label, value=val, variable=self.scale_var, font=SMALL,
+                           command=lambda v=val: hasattr(self.app, "set_font_scale") and self.app.set_font_scale(v)).pack(
+                side="left", padx=(0, 12))
 
         bar = tk.Frame(body)
         bar.pack(fill="x", pady=(16, 0))
+        tk.Button(bar, text="그림 도움말", font=FONT, cursor="hand2",
+                  command=lambda: (self.finish(), self.app.open_window("help"))).pack(side="left", padx=(0, 6))
         tk.Button(bar, text="단축키 전체 보기", font=FONT, cursor="hand2",
                   command=lambda: (self.finish(), self.app.open_window("shortcuts"))).pack(side="left")
         tk.Button(bar, text="시작하기", font=FONT, width=9, cursor="hand2",
@@ -327,3 +347,289 @@ class WelcomeWindow(Window):
             self.app.settings["welcomed"] = True
             self.app.save_settings()
         super().close()
+
+
+class HelpGuideWindow(Window):
+    """그림(시각 다이어그램)으로 기능을 쉽게 설명하는 도움말 창."""
+    title = "그림으로 보는 쉬운 도움말"
+
+    def build(self):
+        w = self.win
+        w.minsize(760, 620)
+        outer = tk.Frame(w, padx=16, pady=12)
+        outer.pack(fill="both", expand=True)
+
+        tk.Label(outer, text="📖 그림으로 보는 데스크톱 펫 · 포스트잇 사용법",
+                 font=("Malgun Gothic", 14, "bold")).pack(anchor="w")
+        tk.Label(outer, text="탭을 눌러 그림과 함께 핵심 기능을 한눈에 확인해 보세요.",
+                 font=SMALL, fg="#777777").pack(anchor="w", pady=(2, 8))
+
+        self.nb = ttk.Notebook(outer)
+        self.nb.pack(fill="both", expand=True)
+        self.canvases = []
+
+        self._build_tab_pet()
+        self._build_tab_sticky()
+        self._build_tab_split()
+        self._build_tab_keys()
+
+        bar = tk.Frame(outer)
+        bar.pack(fill="x", pady=(10, 0))
+        tk.Button(bar, text="단축키 · 조작 안내...", font=FONT, cursor="hand2",
+                  command=lambda: self.app.open_window("shortcuts")).pack(side="left", padx=(0, 6))
+        tk.Button(bar, text="통합 설정 열기", font=FONT, cursor="hand2",
+                  command=lambda: self.app.open_window("settings")).pack(side="left")
+        tk.Button(bar, text="닫기", font=FONT, width=9, cursor="hand2",
+                  command=self.close).pack(side="right")
+
+    def apply_theme(self):
+        super().apply_theme()
+        self.redraw_diagrams()
+
+    def _make_tab(self, title, draw_fn):
+        f = tk.Frame(self.nb, padx=14, pady=12)
+        self.nb.add(f, text=f"  {title}  ")
+        cv = tk.Canvas(f, width=700, height=250, highlightthickness=1, bd=0)
+        cv.pack(fill="x", pady=(0, 10))
+        self.canvases.append((cv, draw_fn))
+        return f
+
+    def _add_steps(self, parent, items):
+        for badge, desc in items:
+            row = tk.Frame(parent)
+            row.pack(fill="x", pady=3)
+            tk.Label(row, text=badge, font=BOLD, width=18, anchor="w", fg="#1a5fb4").pack(side="left")
+            tk.Label(row, text=desc, font=FONT, anchor="w", justify="left", wraplength=520).pack(side="left", fill="x", expand=True)
+
+    def _build_tab_pet(self):
+        f = self._make_tab("🐾 펫 · 대화", self._draw_pet_diagram)
+        self._add_steps(f, [
+            ("① 펫 왼쪽 클릭", "그 펫과 대화 창을 열어요. 왕관 쓴 슈퍼 비서는 무엇이든 말하면 담당 친구를 불러 처리해요."),
+            ("② 펫 오른쪽 클릭", "할 일·메모·포스트잇·집중 타이머·이름 바꾸기 등 빠른 메뉴가 바로 떠요."),
+            ("③ 바탕화면 더블클릭", "바탕화면 빈 곳을 두 번 클릭하면 펫들이 제자리에 얼음(정지)! 다시 두 번 클릭하면 움직여요."),
+            ("④ 메모 챗봇 자동 저장", "메모 담당 펫에게 아무 내용이나 적고 Enter를 누르면 묻지 않고 바로 메모·포스트잇에 자동 저장돼요."),
+        ])
+        act = tk.Frame(f)
+        act.pack(fill="x", pady=(10, 0))
+        tk.Button(act, text="💬 슈퍼 비서와 대화하기", font=FONT, bg="#eef4ff", cursor="hand2",
+                  command=lambda: self.app.open_super_chat()).pack(side="left")
+
+    def _build_tab_sticky(self):
+        f = self._make_tab("📌 포스트잇 · 할 일/메모", self._draw_sticky_diagram)
+        self._add_steps(f, [
+            ("① 상단 툴바", "+ 새 포스트잇 · 📋 전체 복사 · ● 5가지 색상 · 🔒 잠금(가리기) · 📌 항상 위 · — 접기 · ✕ 떼기"),
+            ("② 📝 메모 연결 아이콘", "할 일 옆 📝 클릭 = 연결된 메모 열기(없으면 새 메모 자동 생성·연결)! 우클릭 = 기존 메모 연결·해제."),
+            ("③ ✎ 수정 · 📋 복사 · ✕ 삭제", "포스트잇 안에서 바로 할 일을 인라인 수정하고, 클릭 한 번으로 클립보드 복사·삭제까지 해요."),
+            ("④ 펫을 종료해도 유지", "트레이 '종료 (포스트잇 유지)'를 눌러도 포스트잇은 바탕화면에 남아 계속 쓸 수 있어요."),
+        ])
+        act = tk.Frame(f)
+        act.pack(fill="x", pady=(10, 0))
+        tk.Button(act, text="📌 오늘 할 일 포스트잇 열기", font=FONT, bg="#eef4ff", cursor="hand2",
+                  command=lambda: hasattr(self.app, "sticky_open_todo") and self.app.sticky_open_todo()).pack(side="left", padx=(0, 8))
+        tk.Button(act, text="📝 메모 모음 포스트잇 열기", font=FONT, cursor="hand2",
+                  command=lambda: hasattr(self.app, "sticky_open_memos") and self.app.sticky_open_memos()).pack(side="left")
+
+    def _build_tab_split(self):
+        f = self._make_tab("🖥 모니터 이동 · 분할", self._draw_split_diagram)
+        self._add_steps(f, [
+            ("① 모니터 번호 클릭", "포스트잇 상단 '모니터 1 2 …' 숫자를 누르면 해당 모니터로 즉시 이동해요. (현재 모니터 강조)"),
+            ("② ◫ 좌우 2·3·4분할", "'◫ 좌우▾'를 눌러 현재 모니터를 2열·3열·4열로 나누거나 원하는 칸으로 딱 맞춰 배치해요."),
+            ("③ ⬓ 상하 2·3·4분할", "'⬓ 상하▾'를 눌러 현재 모니터를 2행·3행·4행으로 깔끔하게 쌓아 배치해요."),
+            ("④ ⊞ 2×2 · ↺ 원복", "'⊞ 2×2'는 4분할 격자 배치, '↺'는 원래 포스트잇 크기로 되돌려요."),
+        ])
+        act = tk.Frame(f)
+        act.pack(fill="x", pady=(10, 0))
+        tk.Button(act, text="✨ 포스트잇 가지런히 정렬", font=FONT, bg="#eef4ff", cursor="hand2",
+                  command=lambda: hasattr(self.app, "sticky_arrange") and self.app.sticky_arrange()).pack(side="left")
+
+    def _build_tab_keys(self):
+        f = self._make_tab("⌨ 단축키 · 캡처 · 집중", self._draw_keys_diagram)
+        self._add_steps(f, [
+            ("Ctrl+Alt+C / Space", "어디서든 슈퍼 비서 대화 창 열기 / 모든 기능을 바로 찾는 명령 팔레트 열기."),
+            ("Ctrl+Alt+N / M / L", "새 바탕화면 포스트잇 / 빠른 메모(자동 저장) / 할 일 목록 창 바로 열기."),
+            ("Ctrl+Alt+X (캡처·OCR)", "원하는 영역을 드래그 캡처하면 한글·영문 글자를 뽑아 클립보드에 바로 복사해 줘요."),
+            ("Ctrl+Alt+P (뽀모도로)", "25분 집중 + 5분 휴식 타이머 시작·일시정지! 집중 중엔 펫이 조용히 팻말만 들고 응원해요."),
+        ])
+        act = tk.Frame(f)
+        act.pack(fill="x", pady=(10, 0))
+        tk.Button(act, text="⌨ 단축키 직접 지정하기...", font=FONT, bg="#eef4ff", cursor="hand2",
+                  command=lambda: self.app.open_window("hotkeys")).pack(side="left")
+
+    def redraw_diagrams(self):
+        pal = theme.palette(self.theme_mode())
+        fam = theme.resolve_font_family(self.font_family(), self.win)
+        for cv, draw_fn in self.canvases:
+            cv.delete("all")
+            cv.configure(bg=pal["surface"], highlightbackground=pal["border"])
+            draw_fn(cv, pal, fam)
+
+    # ----- Canvas 일러스트 4종
+    def _draw_pet_diagram(self, c, p, fam):
+        f_b, f_s = (fam, 10, "bold"), (fam, 9)
+        # 왼쪽: 펫 캐릭터 + 왕관 + 말풍선
+        c.create_rectangle(36, 20, 206, 62, fill=p["bubble_bg"], outline=p["bubble_border"], width=2)
+        c.create_text(121, 41, text="무엇이든 시켜 주세요!", font=f_b, fill=p["bubble_fg"])
+        # 왕관
+        c.create_polygon(98, 92, 106, 74, 121, 86, 136, 74, 144, 92, fill="#ffd54f", outline="#b45309", width=2)
+        # 귀여운 펫 얼굴
+        c.create_oval(76, 92, 166, 174, fill="#fff6d6", outline="#8a6d3b", width=2)
+        c.create_oval(82, 82, 102, 106, fill="#fff6d6", outline="#8a6d3b", width=2)
+        c.create_oval(140, 82, 160, 106, fill="#fff6d6", outline="#8a6d3b", width=2)
+        c.create_oval(102, 124, 110, 132, fill="#1a1a1a", outline="")
+        c.create_oval(132, 124, 140, 132, fill="#1a1a1a", outline="")
+        c.create_arc(112, 134, 130, 148, start=200, extent=140, style="arc", outline="#5c3a21", width=2)
+        # 발밑 이름표
+        c.create_rectangle(68, 184, 174, 210, fill="#e0a800", outline=p["tag_outline"], width=2)
+        c.create_text(121, 197, text="👑 슈퍼 비서", font=f_b, fill="#ffffff")
+
+        # 화살표 1 -> 대화 창
+        c.create_line(174, 122, 266, 74, arrow="last", fill=p["accent"], width=3)
+        c.create_text(215, 76, text="① 왼쪽 클릭", font=f_b, fill=p["accent"])
+        c.create_rectangle(270, 22, 476, 126, fill=p["bg"], outline=p["accent"], width=2)
+        c.create_rectangle(270, 22, 476, 48, fill=p["accent_bg"], outline=p["accent"])
+        c.create_text(373, 35, text="💬 슈퍼 비서 대화 창", font=f_b, fill=p["accent_fg"])
+        c.create_text(282, 68, text="나: 오늘 할 일 알려줘", font=f_s, fill=p["chat_me"], anchor="w")
+        c.create_text(282, 90, text="비서: 남은 할 일 3개예요!", font=f_s, fill=p["chat_pet"], anchor="w")
+        c.create_rectangle(282, 102, 464, 118, fill=p["entry_bg"], outline=p["border"])
+
+        # 화살표 2 -> 오른쪽 클릭 메뉴
+        c.create_line(174, 152, 266, 174, arrow="last", fill=p["ok"], width=3)
+        c.create_text(218, 184, text="② 오른쪽 클릭", font=f_b, fill=p["ok"])
+        c.create_rectangle(270, 144, 476, 226, fill=p["bg"], outline=p["ok"], width=2)
+        c.create_text(284, 162, text="▸ 📌 오늘 할 일 포스트잇", font=f_s, fill=p["fg"], anchor="w")
+        c.create_text(284, 184, text="▸ 📝 메모 모음 포스트잇", font=f_s, fill=p["fg"], anchor="w")
+        c.create_text(284, 206, text="▸ 🍅 집중 시작 / 이름 붙이기", font=f_s, fill=p["muted"], anchor="w")
+
+        # 오른쪽: 바탕화면 더블클릭 = 얼음
+        c.create_rectangle(500, 32, 678, 220, fill=p["surface_alt"], outline=p["border"], width=2)
+        c.create_text(589, 58, text="③ 바탕화면 빈 곳", font=f_b, fill=p["fg"])
+        c.create_text(589, 82, text="더블클릭!", font=(fam, 12, "bold"), fill=p["accent"])
+        c.create_text(589, 124, text="❄ 얼음 (정지)", font=(fam, 13, "bold"), fill=p["chat_url"])
+        c.create_text(589, 158, text="다시 더블클릭하면\n펫들이 다시 움직여요", font=f_s, fill=p["muted"], justify="center")
+
+    def _draw_sticky_diagram(self, c, p, fam):
+        f_b, f_s = (fam, 10, "bold"), (fam, 9)
+        # 왼쪽: 노란 오늘 할 일 포스트잇
+        c.create_rectangle(24, 18, 322, 232, fill="#fff6c2", outline="#c99700", width=3)
+        c.create_rectangle(24, 18, 322, 50, fill="#ffdf6b", outline="#c99700", width=2)
+        c.create_text(36, 34, text="📌 오늘 할 일 (2)", font=f_b, fill="#1a1608", anchor="w")
+        c.create_text(312, 34, text="+ 📋 ● 🔓 📌 — ✕", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="e")
+        # 제어 바
+        c.create_rectangle(32, 56, 314, 78, fill="#fff0a6", outline="")
+        c.create_text(40, 67, text="모니터 [1] [2]", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="w")
+        c.create_text(308, 67, text="◫ 좌우▾  ⬓ 상하▾  ⊞", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="e")
+        # 할 일 항목 1 (연결 강조)
+        c.create_text(36, 104, text="☑ 주간 회의 자료 정리", font=f_s, fill="#5c4b0c", anchor="w")
+        c.create_rectangle(216, 93, 240, 115, fill="#c99700", outline="")
+        c.create_text(228, 104, text="📝", font=(fam, 8), fill="#ffffff")
+        c.create_text(280, 104, text="✎  📋  ✕", font=(fam, 8, "bold"), fill="#5c4b0c")
+        # 할 일 항목 2
+        c.create_text(36, 138, text="☐ 견적서 회신하기", font=f_b, fill="#1a1608", anchor="w")
+        c.create_rectangle(216, 127, 240, 149, fill="#ffdf6b", outline="#c99700")
+        c.create_text(228, 138, text="📝", font=(fam, 8), fill="#5c4b0c")
+        c.create_text(280, 138, text="✎  📋  ✕", font=(fam, 8, "bold"), fill="#5c4b0c")
+        # 하단 입력 칸
+        c.create_rectangle(36, 184, 256, 210, fill="#ffffff", outline="#c99700")
+        c.create_text(44, 197, text="새 할 일 적고 Enter", font=(fam, 8), fill="#777777", anchor="w")
+        c.create_rectangle(262, 184, 310, 210, fill="#c99700", outline="")
+        c.create_text(286, 197, text="추가", font=(fam, 8, "bold"), fill="#ffffff")
+
+        # 중앙 연결 화살표
+        c.create_line(326, 106, 394, 106, arrow="both", fill=p["accent"], width=3)
+        c.create_text(360, 82, text="② 📝 클릭\n메모 연결!", font=f_b, fill=p["accent"], justify="center")
+
+        # 오른쪽: 초록 메모 포스트잇
+        c.create_rectangle(398, 18, 676, 232, fill="#dcf8e4", outline="#1e8e48", width=3)
+        c.create_rectangle(398, 18, 676, 50, fill="#9be7b0", outline="#1e8e48", width=2)
+        c.create_text(410, 34, text="📝 메모 (2)", font=f_b, fill="#0d2415", anchor="w")
+        c.create_text(666, 34, text="+ 📋 ● 🔓 📌 — ✕", font=(fam, 8, "bold"), fill="#2d5c3c", anchor="e")
+        # 메모 카드 1 (할 일 연결 배지 포함)
+        c.create_rectangle(412, 64, 662, 134, fill="#ffffff", outline="#9be7b0", width=2)
+        c.create_rectangle(418, 70, 656, 90, fill="#9be7b0", outline="")
+        c.create_text(424, 80, text="🔗 할 일: 주간 회의 자료 정리", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
+        c.create_text(422, 112, text="• 발표 순서 1~3번 정리\n• 매출 표 첨부", font=(fam, 8), fill="#1a1a1a", anchor="w")
+        # 메모 카드 2
+        c.create_rectangle(412, 144, 662, 194, fill="#ffffff", outline="#9be7b0", width=2)
+        c.create_text(422, 169, text="장보기: 우유, 달걀, 커피 원두", font=(fam, 8), fill="#1a1a1a", anchor="w")
+        c.create_text(648, 169, text="📋 📌 ✕", font=(fam, 8), fill="#2d5c3c", anchor="e")
+        c.create_text(412, 214, text="✓ 입력하면 자동 저장 · 펫 종료해도 유지", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
+
+    def _draw_split_diagram(self, c, p, fam):
+        f_b, f_s = (fam, 10, "bold"), (fam, 9)
+        # 상단: 모니터 1 -> 모니터 2 클릭 이동
+        c.create_rectangle(36, 18, 186, 98, fill=p["surface_alt"], outline=p["border"], width=2)
+        c.create_text(111, 34, text="모니터 1", font=f_b, fill=p["fg"])
+        c.create_rectangle(52, 48, 116, 86, fill="#fff6c2", outline="#c99700", width=2)
+        c.create_text(84, 67, text="[1] [2]", font=(fam, 8, "bold"), fill="#1a1608")
+
+        c.create_line(192, 58, 280, 58, arrow="last", fill=p["accent"], width=3)
+        c.create_text(236, 40, text="번호 [2] 클릭!", font=f_b, fill=p["accent"])
+
+        c.create_rectangle(286, 18, 436, 98, fill=p["surface_alt"], outline=p["accent"], width=2)
+        c.create_text(361, 34, text="모니터 2", font=f_b, fill=p["accent"])
+        c.create_rectangle(306, 48, 370, 86, fill="#fff6c2", outline="#c99700", width=2)
+        c.create_text(338, 67, text="이동 완료!", font=(fam, 8, "bold"), fill="#1a1608")
+
+        c.create_rectangle(466, 22, 668, 94, fill=p["accent_bg"], outline=p["accent"], width=2)
+        c.create_text(567, 44, text="↺ 원복 버튼", font=f_b, fill=p["accent_fg"])
+        c.create_text(567, 70, text="분할로 커진 포스트잇을\n원래 크기로 되돌려요", font=f_s, fill=p["fg"], justify="center")
+
+        # 하단: 분할 3종 미리보기 (좌우 2/3/4, 상하 2/3/4, 2x2)
+        boxes = [
+            (28, "◫ 좌우 2·3·4분할", "h3"),
+            (256, "⬓ 상하 2·3·4분할", "v3"),
+            (484, "⊞ 격자 4분할 (2×2)", "q4"),
+        ]
+        cols = ("#fff6c2", "#dcf8e4", "#dceeff", "#efe2ff")
+        bdr = ("#c99700", "#1e8e48", "#1d6fd6", "#7c3aed")
+        for bx, label, kind in boxes:
+            c.create_text(bx + 94, 124, text=label, font=f_b, fill=p["fg"])
+            c.create_rectangle(bx, 138, bx + 188, 232, fill=p["surface_alt"], outline=p["border"], width=2)
+            if kind == "h3":
+                for i in range(3):
+                    x0 = bx + 6 + i * 60
+                    c.create_rectangle(x0, 144, x0 + 54, 226, fill=cols[i], outline=bdr[i], width=2)
+                    c.create_text(x0 + 27, 185, text=f"{i + 1}/3", font=f_b, fill="#1a1a1a")
+            elif kind == "v3":
+                for i in range(3):
+                    y0 = 144 + i * 28
+                    c.create_rectangle(bx + 6, y0, bx + 182, y0 + 24, fill=cols[i], outline=bdr[i], width=2)
+                    c.create_text(bx + 94, y0 + 12, text=f"{i + 1}/3", font=(fam, 8, "bold"), fill="#1a1a1a")
+            else:
+                coords = [(6, 144, 91, 183), (97, 144, 182, 183), (6, 188, 91, 226), (97, 188, 182, 226)]
+                for i, (dx0, y0, dx1, y1) in enumerate(coords):
+                    c.create_rectangle(bx + dx0, y0, bx + dx1, y1, fill=cols[i], outline=bdr[i], width=2)
+                    c.create_text(bx + (dx0 + dx1) / 2, (y0 + y1) / 2, text=f"{i + 1}/4", font=(fam, 8, "bold"), fill="#1a1a1a")
+
+    def _draw_keys_diagram(self, c, p, fam):
+        f_b, f_s = (fam, 9, "bold"), (fam, 9)
+        keys = [
+            ("Ctrl+Alt+C", "슈퍼 비서 대화"),
+            ("Ctrl+Alt+N", "새 포스트잇"),
+            ("Ctrl+Alt+M", "빠른 메모"),
+            ("Ctrl+Alt+L", "할 일 목록"),
+            ("Ctrl+Alt+X", "영역 캡처·OCR"),
+            ("Ctrl+Alt+P", "뽀모도로 집중"),
+            ("Ctrl+Alt+F", "펫 얼음/풀기"),
+            ("Ctrl+Alt+Space", "명령 팔레트"),
+        ]
+        for i, (combo, desc) in enumerate(keys):
+            r, col = divmod(i, 4)
+            x0, y0 = 20 + col * 168, 22 + r * 66
+            c.create_rectangle(x0, y0, x0 + 156, y0 + 54, fill=p["surface_alt"], outline=p["border"], width=2)
+            c.create_rectangle(x0 + 8, y0 + 6, x0 + 148, y0 + 28, fill=p["accent_bg"], outline=p["accent"])
+            c.create_text(x0 + 78, y0 + 17, text=combo, font=(fam, 8, "bold"), fill=p["accent_fg"])
+            c.create_text(x0 + 78, y0 + 41, text=desc, font=f_s, fill=p["fg"])
+
+        # 하단: 캡처 -> OCR -> 자동 복사 흐름
+        c.create_rectangle(20, 166, 680, 232, fill=p["surface_alt"], outline=p["border"], width=2)
+        steps = [
+            (40, "📷 영역 드래그 캡처", "#dceeff", "#1d6fd6"),
+            (258, "🔎 한글·영문 OCR 추출", "#efe2ff", "#7c3aed"),
+            (476, "📋 클립보드 자동 복사", "#dcf8e4", "#1e8e48"),
+        ]
+        for x0, txt, bg, bd in steps:
+            c.create_rectangle(x0, 180, x0 + 186, 218, fill=bg, outline=bd, width=2)
+            c.create_text(x0 + 93, 199, text=txt, font=f_b, fill="#111111")
+        c.create_line(228, 199, 254, 199, arrow="last", fill=p["accent"], width=3)
+        c.create_line(446, 199, 472, 199, arrow="last", fill=p["accent"], width=3)

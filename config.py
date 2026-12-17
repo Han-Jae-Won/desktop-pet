@@ -52,7 +52,7 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "role_tag": True,          # 발밑 이름표 (아이콘 + 맡은 일)
                     "role_ring": True,         # 발밑 색 고리 (맡은 일마다 색)
                     "role_hover": True,        # 마우스를 올리면 맡은 일 설명
-                    "chat_w": 800, "chat_h": 800,   # 대화 창 크기(px)
+                    "chat_w": 980, "chat_h": 900,   # 대화 창 크기(px)
                     "win_w_pct": 100, "win_h_pct": 100,   # 다른 보조 창 크기(%)
                     "desk_dblclick": True,     # 바탕화면 빈 곳 더블클릭: 펫 멈추기 / 다시 움직이기
                     "ocr_copy": True,          # 캡처에서 글자를 뽑으면 바로 클립보드에 복사
@@ -95,7 +95,10 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "llm_model": "",           #    "" = 서버에 있는 첫 모델
                     "icon_visit": True,        # 가끔 바탕화면 아이콘 옆에 놀러 가기
                     # ---- UI · 사용성
-                    "theme": "auto",           # 테마: auto(Windows 설정 따름) / light / dark
+                    "theme": "high_contrast_dark",  # 테마: high_contrast_dark / high_contrast_light / dark / light / auto
+                    "font_scale": "large",     # 출력 글자 크기: normal / large / xlarge
+                    "font_family": "auto",     # 출력 폰트: auto(선명한 고딕) / Malgun Gothic / Noto Sans KR
+                    "sticky_on": True,         # 시작할 때 PC 바탕화면 포스트잇(할 일·메모 연동) 보이기
                     "pet_alpha": 100,          # 펫 투명도 (50~100%)
                     "welcomed": False}         # 첫 실행 가이드 표시 여부
 REMINDERS_FILE = os.path.join(os.path.dirname(SAVE_FILE), "reminders.json")

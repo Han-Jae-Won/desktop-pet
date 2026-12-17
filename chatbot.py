@@ -579,9 +579,71 @@ class Brain:
         boss = self.app.super_pet()
         return [(None, f"그건 {ROLES[role][0]} 담당 일이에요." + (f" 슈퍼 비서 {boss.species}에게 말해 주세요!" if boss else ""))]
 
+    def handle_sticky(self, text, role, pet):
+        """PC 바탕화면 포스트잇 제어 (할 일·메모 연동)."""
+        app = self.app
+        if not getattr(app, "stickies", None):
+            return None
+        m_col = re.search(r"[:：]\s*(.+)$", text)
+        cmd_part = text[:m_col.start()] if m_col else text
+        if role not in (SUPER, "todo", "memo"):
+            want = "todo" if re.search(r"할\s*일|투두", cmd_part) else "memo"
+            return self.refuse(want)
+        color_map = (
+            ("yellow", r"노랑|노란"), ("green", r"초록|연두|민트|녹색"),
+            ("blue", r"파랑|파란|하늘"), ("purple", r"보라|라벤더|퍼플"), ("pink", r"분홍|핑크"),
+        )
+        color = next((c for c, pat in color_map if re.search(pat, cmd_part)), None)
+        wants_add = bool(m_col) or bool(re.search(r"붙여|붙이|추가|만들|새\s*메모", cmd_part))
+        if not wants_add and re.search(r"숨겨|숨기|감춰|감추|꺼\s*줘|안\s*보이|닫아", cmd_part):
+            app.stickies.set_visible(False)
+            return self.via("memo", "바탕화면 포스트잇을 숨겼어요. ('포스트잇 보여줘'로 다시 꺼낼 수 있어요)", pet)
+        if not wants_add and re.search(r"정리|정렬|가지런|모아", cmd_part):
+            app.sticky_arrange()
+            return self.via("memo", "바탕화면 포스트잇을 오른쪽에 가지런히 정렬했어요.", pet)
+        if re.search(r"할\s*일|투두", cmd_part):
+            if m_col and m_col.group(1).strip():
+                app.todo_add(m_col.group(1).strip())
+            app.sticky_open_todo()
+            return self.via("todo", "오늘 할 일 포스트잇을 바탕화면에 붙였어요. 체크하면 펫 할 일과 바로 연동돼요!", pet)
+        n = number(cmd_part)
+        if n is not None and not m_col and re.search(r"메모|번", cmd_part):
+            items = app.memos.items
+            if 1 <= n <= len(items):
+                app.stickies.pin_memo(items[n - 1], color=color)
+                return self.via("memo", f"{n}번 메모를 바탕화면 포스트잇으로 붙였어요!", pet)
+            return self.via("memo", f"{n}번 메모가 없어요. (현재 {len(items)}개)", pet)
+        if m_col:
+            body = m_col.group(1).strip()
+        else:
+            body = re.sub(
+                r"(?:PC\s*)?(?:바탕\s*화면(?:에|으로)?|포스트\s*잇(?:에|으로|을|를)?|스티커\s*메모(?:에|으로|을|를)?|"
+                r"노랑|노란색?|초록색?|연두색?|민트색?|녹색|파랑|파란색?|하늘색?|보라색?|라벤더|퍼플|분홍색?|핑크색?|"
+                r"새\s*메모|메모(?:를|을)?|붙여\s*줘|붙여\s*주세요|붙여|붙이\s*기|붙이기|추가\s*해\s*줘|추가|만들어\s*줘|"
+                r"보여\s*줘|보여|켜\s*줘|열어\s*줘|띄워\s*줘|해\s*줘|좀)(?=\s|$|[.!~])",
+                " ", text,
+            )
+            body = " ".join(body.split()).strip(" .!~")
+        if not body and re.search(r"메모\s*모음|메모\s*목록|메모\s*포스트", cmd_part):
+            app.sticky_open_memos()
+            return self.via("memo", "메모 모음 포스트잇을 바탕화면에 붙였어요. 메모를 적거나 수정하면 바로 연동돼요!", pet)
+        if not body and re.search(r"보여|켜|열어|띄워", cmd_part) and not wants_add:
+            app.stickies.set_visible(True)
+            return self.via("memo", "바탕화면 포스트잇을 다시 보여 줬어요.", pet)
+        app.sticky_new_memo(text=body, color=color)
+        if body:
+            if app.memos.items:
+                self.last_made = ("memo", app.memos.items[0])
+            return self.via("memo", f"바탕화면 포스트잇에 붙이고 메모에도 저장했어요: {self.short(body, 60)}", pet)
+        return self.via("memo", "바탕화면에 새 메모 포스트잇을 붙였어요! 바로 적으면 자동 저장돼요.", pet)
+
     def tools(self, text, role, pet):
         """다른 담당보다 먼저 알아볼 편의 기능. 아니면 None."""
         app = self.app
+        if re.search(r"포스트\s*잇|스티커\s*메모|바탕\s*화면(?:에|으로)?\s*(?:붙여|붙이|고정)", text):
+            res = self.handle_sticky(text, role, pet)
+            if res is not None:
+                return res
         if is_add(text) and not fun.CLIP.search(text):
             return None
         # 빠른 타이머
@@ -1276,7 +1338,9 @@ class Brain:
             return (f"메모 {len(items)}개 중 최근 것이에요.\n"
                     + self.numbered(items[:10], lambda m: self.short(m["text"], 60))) if items else "메모가 없어요."
         body = content(text, noun)
-        return self.ask(f"'{self.short(body)}'을(를) 메모할까요?", lambda: self.memo_add(body))
+        if body:
+            return self.memo_add(body)
+        return "무엇을 메모할까요? 예: 회의실은 3층"
 
     def memo_add(self, body):
         if not body:

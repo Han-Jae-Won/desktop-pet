@@ -449,14 +449,23 @@ class BashWindow(Window):
         box.pack(fill="both", expand=True, pady=(0, 12))
         sb = tk.Scrollbar(box, orient="vertical")
         sb.pack(side="right", fill="y")
-        self.text = tk.Text(box, font=("Consolas", 10), bg="#1e1e1e", fg="#e6e6e6", insertbackground="#e6e6e6",
-                            wrap="char", width=90, height=22, yscrollcommand=sb.set)
+        self.text = tk.Text(box, font=("Consolas", 11), bg="#070a10", fg="#f7fbff", insertbackground="#f7fbff",
+                            wrap="char", width=90, height=22, padx=10, pady=8, spacing2=2, yscrollcommand=sb.set)
+        self.text._terminal = True
         self.text.pack(side="left", fill="both", expand=True)
         sb.config(command=self.text.yview)
-        self.text.tag_configure("cmd", foreground="#8ec5ff")
-        self.text.tag_configure("end", foreground="#9be09b")
-        self.text.tag_configure("fail", foreground="#ff8a80")
         self.job = None
+
+    def apply_theme(self):
+        import theme
+        super().apply_theme()
+        p = theme.palette(self.theme_mode())
+        mono = theme.font_spec("mono", self.font_scale(), self.font_family(), self.win)
+        mono_bold = (mono[0], mono[1], "bold")
+        self.text.configure(bg=p["term_bg"], fg=p["term_fg"], insertbackground=p["term_fg"], font=mono)
+        self.text.tag_configure("cmd", foreground=p["term_cmd"], font=mono_bold)
+        self.text.tag_configure("end", foreground=p["term_ok"], font=mono_bold)
+        self.text.tag_configure("fail", foreground=p["term_fail"], font=mono_bold)
 
     def start(self, job, so_far=""):
         """새 명령: 창을 비우고 지금까지 나온 출력부터."""

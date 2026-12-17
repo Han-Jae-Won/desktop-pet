@@ -41,6 +41,8 @@ def set_autostart(on):
 
 
 RESTART_FLAG = "--restart"
+MUTEX_NAME = "Local\\DesktopPets_SingleInstance"
+_MUTEX = None
 
 
 def already_running(wait=0.0):
@@ -53,13 +55,43 @@ def already_running(wait=0.0):
     global _MUTEX
     deadline = time.time() + wait
     while True:
-        _MUTEX = k32.CreateMutexW(None, False, "Local\\DesktopPets_SingleInstance")
+        _MUTEX = k32.CreateMutexW(None, False, MUTEX_NAME)
         if ctypes.get_last_error() != 183:     # ERROR_ALREADY_EXISTS
             return False
         if time.time() >= deadline:
             return True
         k32.CloseHandle(_MUTEX)
+        _MUTEX = None
         time.sleep(0.3)
+
+
+def release_mutex():
+    """단일 실행 뮤텍스 해제 (포스트잇만 남기고 펫 종료 시 새 펫 실행을 허용)."""
+    global _MUTEX
+    if _MUTEX:
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle(_MUTEX)
+        except Exception:
+            pass
+        _MUTEX = None
+
+
+def is_main_running():
+    """새 데스크톱 펫 본체가 시작되어 단일 실행 뮤텍스를 잡았는지 확인."""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenMutexW.restype = ctypes.c_void_p
+        k32.OpenMutexW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.OpenMutexW(0x00100000, False, MUTEX_NAME)  # SYNCHRONIZE
+        if h:
+            k32.CloseHandle(h)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def relaunch():

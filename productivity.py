@@ -23,6 +23,7 @@ import random
 import re
 import threading
 import time
+import uuid
 import tkinter as tk
 import traceback
 import wave
@@ -549,6 +550,18 @@ class MemoStore:
         """메모의 지금 위치 (지워졌으면 -1). 내용이 같은 메모와 헷갈리지 않게 같은 객체인지로 찾음."""
         return next((i for i, m in enumerate(self.items) if m is memo), -1)
 
+    def ensure_sid(self, memo):
+        """메모에 포스트잇·할 일 연결용 영구 식별자(sid) 부여."""
+        if not memo.get("sid"):
+            memo["sid"] = uuid.uuid4().hex[:10]
+            self.save()
+        return memo["sid"]
+
+    def find_by_sid(self, sid):
+        if not sid:
+            return None
+        return next((m for m in self.items if m.get("sid") == sid), None)
+
     def update(self, memo, text):
         """내용만 바꿈 (적은 시각·순서는 그대로). 이미 지워진 메모면 False."""
         if self.index(memo) < 0:
@@ -619,38 +632,51 @@ def _esc(s):
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def week_chart(days):
+def week_chart(days, theme_mode="high_contrast_dark"):
     """하루별 집중·자리 시간 막대 그래프 (SVG, 파일 하나로 열리게 그림을 직접 그림)."""
-    W, H, top, bottom, left = 760, 220, 24, 34, 44
+    import theme
+    mode = theme.resolve_theme(theme_mode)
+    dark = theme.is_dark_mode(mode)
+    hc = theme.is_high_contrast(mode)
+    if mode == "high_contrast_dark":
+        grid, axis, active_c, focus_c, focus_txt, lbl = "#2a3854", "#b8c7e0", "#2c4c7c", "#38e8ff", "#ffe270", "#ffffff"
+    elif mode == "high_contrast_light":
+        grid, axis, active_c, focus_c, focus_txt, lbl = "#cbd5e1", "#1e293b", "#93c5fd", "#d92d20", "#9b111e", "#000000"
+    elif dark:
+        grid, axis, active_c, focus_c, focus_txt, lbl = "#384152", "#a3aec0", "#3a547a", "#ff7b6b", "#ffb4a2", "#eef2f7"
+    else:
+        grid, axis, active_c, focus_c, focus_txt, lbl = "#e5e7eb", "#64748b", "#cfe0f5", "#e0533f", "#b03a2e", "#1e2329"
+    W, H, top, bottom, left = 760, 232, 26, 36, 46
     vals = [(d["focus_min"], d["active_min"]) for _, _, d in days]
     peak = max([a for f, a in vals] + [f for f, a in vals] + [60])
     step = 60 if peak <= 360 else 120
     peak = (int(peak) // step + 1) * step
     ch = H - top - bottom
     slot = (W - left - 10) / len(days)
+    fw = "font-weight='700'" if hc else "font-weight='600'"
     out = [f"<svg viewBox='0 0 {W} {H}' width='100%' role='img' aria-label='하루별 집중 시간'>"]
     for v in range(0, int(peak) + 1, step):
         y = top + ch - ch * v / peak
-        out.append(f"<line x1={left} x2={W - 10} y1={y:.0f} y2={y:.0f} stroke='#eee'/>"
-                   f"<text x={left - 6} y={y + 4:.0f} text-anchor=end font-size=11 fill='#999'>{v // 60}h</text>")
+        out.append(f"<line x1={left} x2={W - 10} y1={y:.0f} y2={y:.0f} stroke='{grid}'/>"
+                   f"<text x={left - 6} y={y + 4:.0f} text-anchor=end font-size=12 fill='{axis}'>{v // 60}h</text>")
     for i, ((day_t, _, d), (focus, active)) in enumerate(zip(days, vals)):
         x = left + slot * i + slot * 0.18
         bw = slot * 0.64
-        for v, color, w_ in ((active, "#d9e6f3", bw), (focus, "#e0533f", bw * 0.55)):
+        for v, color, w_ in ((active, active_c, bw), (focus, focus_c, bw * 0.58)):
             hgt = ch * v / peak
             xx = x + (bw - w_) / 2
-            out.append(f"<rect x={xx:.0f} y={top + ch - hgt:.0f} width={w_:.0f} height={hgt:.0f} rx=3 fill='{color}'>"
-                       f"<title>{'집중' if color == '#e0533f' else '자리'} {fmt_minutes(v)}</title></rect>")
+            out.append(f"<rect x={xx:.0f} y={top + ch - hgt:.0f} width={w_:.0f} height={hgt:.0f} rx=4 fill='{color}'>"
+                       f"<title>{'집중' if color == focus_c else '자리'} {fmt_minutes(v)}</title></rect>")
         if focus:
-            out.append(f"<text x={x + bw / 2:.0f} y={top + ch - ch * focus / peak - 5:.0f} text-anchor=middle "
-                       f"font-size=11 fill='#b03a2e'>{fmt_minutes(focus)}</text>")
+            out.append(f"<text x={x + bw / 2:.0f} y={top + ch - ch * focus / peak - 6:.0f} text-anchor=middle "
+                       f"font-size=12 {fw} fill='{focus_txt}'>{fmt_minutes(focus)}</text>")
         lt = time.localtime(day_t)
-        out.append(f"<text x={x + bw / 2:.0f} y={H - 12} text-anchor=middle font-size=12 fill='#555'>"
+        out.append(f"<text x={x + bw / 2:.0f} y={H - 12} text-anchor=middle font-size=13 {fw} fill='{lbl}'>"
                    f"{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})</text>")
-    out.append(f"<rect x={W - 210} y=4 width=10 height=10 fill='#e0533f' rx=2/>"
-               f"<text x={W - 196} y=13 font-size=11 fill='#555'>집중</text>"
-               f"<rect x={W - 150} y=4 width=10 height=10 fill='#d9e6f3' rx=2/>"
-               f"<text x={W - 136} y=13 font-size=11 fill='#555'>자리에 있던 시간</text></svg>")
+    out.append(f"<rect x={W - 220} y=4 width=12 height=12 fill='{focus_c}' rx=2/>"
+               f"<text x={W - 203} y=14 font-size=12 {fw} fill='{lbl}'>집중</text>"
+               f"<rect x={W - 156} y=4 width=12 height=12 fill='{active_c}' rx=2/>"
+               f"<text x={W - 139} y=14 font-size=12 {fw} fill='{lbl}'>자리에 있던 시간</text></svg>")
     return "".join(out)
 
 
@@ -685,8 +711,15 @@ def week_habits(days, habits):
     return f"<table><tr><th class=left>습관</th>{head}<th>합계</th></tr>{''.join(rows)}</table>"
 
 
-def weekly_report(stats, journal, goal, weekdays_only, t=None, habits=None, health_goals=(8, 5)):
+def weekly_report(stats, journal, goal, weekdays_only, t=None, habits=None, health_goals=(8, 5),
+                  theme_mode="high_contrast_dark", font_scale="large"):
     """이번 주(월~일) 리포트를 HTML로 저장하고 경로를 돌려줌."""
+    import theme
+    mode = theme.resolve_theme(theme_mode)
+    p = theme.palette(mode)
+    hc = theme.is_high_contrast(mode)
+    dark = theme.is_dark_mode(mode)
+    base_px = {"normal": 14, "large": 16, "xlarge": 18}.get(theme.normalize_font_scale(font_scale), 16)
     days = stats.week_days(t)
     tot = {k: sum(d[k] for _, _, d in days) for k in Stats.KEYS}
     apps, tasks = {}, {}
@@ -705,7 +738,7 @@ def weekly_report(stats, journal, goal, weekdays_only, t=None, habits=None, heal
         rows = []
         for k, v in sorted(items.items(), key=lambda kv: -kv[1])[:8]:
             rows.append(f"<div class=row><span class=name>{_esc(k)}</span>"
-                        f"<span class=bar style='width:{max(2, 260 * v / top):.0f}px'></span>"
+                        f"<span class=bar style='width:{max(4, 280 * v / top):.0f}px'></span>"
                         f"<span class=val>{fmt_minutes(v / 60 if unit_sec else v)}</span></div>")
         return "\n".join(rows)
 
@@ -733,22 +766,35 @@ def weekly_report(stats, journal, goal, weekdays_only, t=None, habits=None, heal
         j = journal.data.get(date, {})
         if j.get("plan"):
             plans.append(f"<li><b>{date[5:]}</b> " + " · ".join(_esc(x) for x in j["plan"]) + "</li>")
+    ok_bg = "#123824" if dark else "#dcfce7"
+    ok_fg = p["ok"]
+    card_accent = p["chat_name"] if mode == "high_contrast_dark" else p["accent"]
+    border_w = "2px" if hc else "1px"
     html = f"""<!doctype html><html lang=ko><head><meta charset=utf-8>
 <title>주간 리포트 {start} ~ {end}</title><style>
-body{{font-family:'Malgun Gothic',sans-serif;background:#faf7f2;color:#333;margin:32px;max-width:900px}}
-h1{{font-size:22px}} h2{{font-size:16px;margin-top:28px}}
+:root{{--bg:{p['bg']};--surface:{p['surface']};--surface-alt:{p['surface_alt']};--fg:{p['fg']};--muted:{p['muted']};
+--border:{p['border']};--accent:{p['accent']};--card-accent:{card_accent};--ok-bg:{ok_bg};--ok-fg:{ok_fg}}}
+body{{font-family:'Pretendard','Noto Sans KR','Malgun Gothic','Segoe UI',sans-serif;font-size:{base_px}px;line-height:1.6;
+background:var(--bg);color:var(--fg);margin:32px auto;padding:0 20px;max-width:980px}}
+h1{{font-size:{base_px + 10}px;font-weight:800;letter-spacing:-0.02em;margin-bottom:18px;border-left:5px solid var(--accent);padding-left:14px}}
+h2{{font-size:{base_px + 4}px;font-weight:700;margin-top:30px;margin-bottom:12px;color:var(--card-accent)}}
 .cards{{display:flex;gap:12px;flex-wrap:wrap}}
-.card{{background:#fff;border-radius:12px;padding:14px 18px;box-shadow:0 1px 3px #0001;min-width:120px}}
-.card b{{display:block;font-size:22px;color:#e0533f}}
-table{{border-collapse:collapse;width:100%;background:#fff;border-radius:12px;overflow:hidden}}
-td,th{{padding:8px 10px;border-bottom:1px solid #eee;text-align:center;font-size:13px}}
-th{{background:#f3ede4}} .left{{text-align:left}}
-.row{{display:flex;align-items:center;gap:10px;margin:4px 0;font-size:13px}}
-.name{{width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}
-.bar{{height:12px;background:#7aa7d8;border-radius:6px;display:inline-block}}
-.val{{color:#666}} .muted{{color:#999}}
-td.ok{{background:#e6f4ea;color:#1e7a3c;font-weight:bold}}
-.chart{{background:#fff;border-radius:12px;padding:10px 14px;box-shadow:0 1px 3px #0001}}</style></head><body>
+.card{{background:var(--surface);border:{border_w} solid var(--border);border-radius:12px;padding:14px 18px;min-width:136px;font-weight:600}}
+.card b{{display:block;font-size:{base_px + 9}px;font-weight:800;color:var(--card-accent);margin-top:4px}}
+table{{border-collapse:collapse;width:100%;background:var(--surface);border:{border_w} solid var(--border);border-radius:12px;overflow:hidden}}
+td,th{{padding:10px 12px;border-bottom:1px solid var(--border);text-align:center;font-size:{base_px - 1}px}}
+th{{background:var(--surface-alt);font-weight:700;color:var(--fg)}}
+tr:nth-child(even) td{{background:color-mix(in srgb,var(--surface-alt) 35%,var(--surface))}}
+.left{{text-align:left}}
+.row{{display:flex;align-items:center;gap:12px;margin:7px 0;font-size:{base_px - 1}px}}
+.name{{width:180px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}
+.bar{{height:14px;background:var(--accent);border-radius:7px;display:inline-block}}
+.val{{color:var(--fg);font-weight:700}} .muted{{color:var(--muted)}}
+td.ok{{background:var(--ok-bg);color:var(--ok-fg);font-weight:800}}
+.chart{{background:var(--surface);border:{border_w} solid var(--border);border-radius:12px;padding:14px 16px}}
+ul{{padding-left:22px}} li{{margin:5px 0}}
+@media print{{:root{{--bg:#ffffff;--surface:#ffffff;--surface-alt:#eef2f7;--fg:#000000;--muted:#334155;--border:#334155;--accent:#0044cc;--card-accent:#0033a0;--ok-bg:#dcfce7;--ok-fg:#006b2e}}
+body{{margin:12px}}}}</style></head><body>
 <h1>주간 리포트 · {start} ~ {end}</h1>
 <div class=cards>
 <div class=card>근무<b>{fmt_minutes(stats.week_work_minutes(t))}</b></div>
@@ -762,7 +808,7 @@ td.ok{{background:#e6f4ea;color:#1e7a3c;font-weight:bold}}
 <div class=card>물<b>{tot['water']}잔</b></div>
 <div class=card>스트레칭<b>{tot['stretch']}번</b></div>
 </div>
-<h2>하루별 집중 시간</h2><div class=chart>{week_chart(days)}</div>
+<h2>하루별 집중 시간</h2><div class=chart>{week_chart(days, theme_mode=mode)}</div>
 <h2>하루별</h2><table><tr><th>날짜</th><th>출근</th><th>퇴근</th><th>근무</th><th>뽀모도로</th>
 <th>집중</th><th>자리</th><th>회의</th><th>할 일</th><th>딴짓</th><th class=left>회고</th></tr>{''.join(trs)}</table>
 <h2>물 · 스트레칭</h2>{week_health(days, health_goals)}
@@ -813,6 +859,7 @@ HOTKEY_DEFS = [
     ("launcher", "Ctrl+Alt+Space", "빠른 실행 · 명령 팔레트"),
     ("clip", "Ctrl+Alt+V", "클립보드 기록"),
     ("timebox", "Ctrl+Alt+T", "오늘 일정 (타임박싱)"),
+    ("sticky", "Ctrl+Alt+N", "바탕화면 포스트잇 새 메모"),
     ("shortcuts", "Ctrl+Alt+K", "단축키 한눈에 보기"),
 ]
 DEFAULT_HOTKEY_MAP = {aid: combo for aid, combo, _ in HOTKEY_DEFS}
@@ -982,7 +1029,7 @@ def due_label(due, today=None):
 class TodoList:
     """[{id, text, done, created, done_at, pomos, secs, due, star, warned}] — 완료한 일은 다음 날 정리.
     secs: 그 일로 뽀모도로 집중한 시간(초), due: 마감일, star: 중요도 0~3, warned: 마감 알림 보낸 표시."""
-    FIELDS = ("text", "done", "created", "done_at", "pomos", "secs", "due", "star", "warned")
+    FIELDS = ("text", "done", "created", "done_at", "pomos", "secs", "due", "star", "warned", "memo_sid")
 
     def __init__(self):
         data = load_json(TODOS_FILE, [])
@@ -994,7 +1041,8 @@ class TodoList:
                                    "done_at": d.get("done_at"), "pomos": int(d.get("pomos", 0)),
                                    "secs": int(d.get("secs", 0)), "due": d.get("due"),
                                    "star": max(0, min(3, int(d.get("star", 0)))),
-                                   "warned": str(d.get("warned", ""))})
+                                   "warned": str(d.get("warned", "")),
+                                   "memo_sid": d.get("memo_sid") or None})
         self.rollover()
 
     @staticmethod
@@ -1029,10 +1077,23 @@ class TodoList:
     def add(self, text):
         item = {"id": max((i["id"] for i in self.items), default=0) + 1, "text": text.strip()[:120],
                 "done": False, "created": today_str(), "done_at": None, "pomos": 0, "secs": 0,
-                "due": None, "star": 0, "warned": ""}
+                "due": None, "star": 0, "warned": "", "memo_sid": None}
         self.items.append(item)
         self.save()
         return item
+
+    def set_memo_sid(self, tid, sid):
+        i = self.get(tid)
+        if not i:
+            return None
+        i["memo_sid"] = sid or None
+        self.save()
+        return i
+
+    def find_by_memo_sid(self, sid):
+        if not sid:
+            return []
+        return [i for i in self.items if i.get("memo_sid") == sid]
 
     def update(self, tid, text, due=..., star=None):
         """할 일 내용(·마감일·중요도)을 수정. 성공하면 항목, 아니면 None."""
@@ -1114,12 +1175,38 @@ class Window:
         winmove.hook(self.win, self)
         self.win.focus_force()
 
+    def theme_mode(self):
+        import theme
+        if hasattr(self.app, "theme_mode"):
+            return self.app.theme_mode()
+        s = getattr(self.app, "settings", None)
+        if isinstance(s, dict) and "theme" in s:
+            return theme.resolve_theme(s.get("theme"))
+        if hasattr(self.app, "is_dark"):
+            return "dark" if self.app.is_dark() else "light"
+        return theme.resolve_theme("high_contrast_dark")
+
     def is_dark(self):
-        return self.app.is_dark() if hasattr(self.app, "is_dark") else False
+        import theme
+        return theme.is_dark_mode(self.theme_mode())
+
+    def font_scale(self):
+        import theme
+        if hasattr(self.app, "font_scale"):
+            return self.app.font_scale()
+        s = getattr(self.app, "settings", None) or {}
+        return theme.normalize_font_scale(s.get("font_scale", "large"))
+
+    def font_family(self):
+        import theme
+        if hasattr(self.app, "font_family"):
+            return self.app.font_family()
+        s = getattr(self.app, "settings", None) or {}
+        return theme.normalize_font_family(s.get("font_family", "auto"))
 
     def apply_theme(self):
         import theme
-        self.palette = theme.apply_window(self.win, self.is_dark())
+        self.palette = theme.apply_window(self.win, self.theme_mode(), self.font_scale(), self.font_family())
 
     def has_unsaved(self):
         """편집 중인 미저장 내용이 있으면 True (Esc 실수 닫기 방지)."""
@@ -1206,6 +1293,11 @@ class TodoWindow(Window):
         self.entry.pack(side="left", fill="x", expand=True, ipady=3)
         self.entry.bind("<Return>", lambda e: self.add())
         tk.Button(top, text="추가", font=FONT, width=6, command=self.add).pack(side="left", padx=(6, 0))
+        tk.Button(top, text="📋 전체 복사", font=SMALL, cursor="hand2",
+                  command=self.copy_all).pack(side="left", padx=(6, 0))
+        tk.Button(top, text="📌 바탕화면 포스트잇", font=SMALL, bg="#eef4ff", cursor="hand2",
+                  command=lambda: hasattr(self.app, "sticky_open_todo") and self.app.sticky_open_todo()).pack(
+            side="left", padx=(4, 0))
         tk.Label(w, text="▶ 뽀모도로 집중 · ✎ 수정 · ☆ 중요도 · 마감 = 마감일 (급하고 중요한 순서로 정렬)",
                  font=SMALL, fg="#777777").pack(anchor="w", padx=12)
         box = tk.Frame(w, padx=12, pady=6)
@@ -1237,18 +1329,26 @@ class TodoWindow(Window):
             self.app.todo_add(text)
             self.entry.delete(0, "end")
 
+    def apply_theme(self):
+        super().apply_theme()
+        self.refresh()
+
     def refresh(self):
         if not self.alive():
             return
         for child in self.rows.winfo_children():
             child.destroy()
         items = self.app.todos.sorted_items()
-        if not items:
-            tk.Label(self.rows, text="아직 할 일이 없어요. 위에 적고 Enter!", font=FONT,
-                     fg="#888888").pack(anchor="w", pady=10)
         focus_id = self.app.pomo_task if self.app.pomo_phase == "focus" else None
         import theme
-        pal = theme.palette(self.is_dark())
+        mode = self.theme_mode()
+        pal = theme.palette(mode)
+        f_body = theme.font_spec("body", self.font_scale(), self.font_family(), self.win)
+        f_small = theme.font_spec("small", self.font_scale(), self.font_family(), self.win)
+        f_done = (f_body[0], f_body[1], "overstrike")
+        if not items:
+            tk.Label(self.rows, text="아직 할 일이 없어요. 위에 적고 Enter!", font=f_body,
+                     bg=pal["bg"], fg=pal["muted"]).pack(anchor="w", pady=10)
         for it in items:
             row = tk.Frame(self.rows, pady=1, bg=pal["bg"])
             row.pack(fill="x")
@@ -1261,33 +1361,57 @@ class TodoWindow(Window):
             label = it["text"] + (f"   ({' · '.join(extra)})" if extra else "")
             if it["id"] == focus_id:
                 label = "[집중 중] " + label
-            fg = pal["muted"] if it["done"] else ("#c0392b" if it["id"] == focus_id else pal["fg"])
-            cb = tk.Checkbutton(row, text=label, variable=var, font=FONT, anchor="w",
+            fg = pal["muted"] if it["done"] else (pal["warn"] if it["id"] == focus_id else pal["fg"])
+            cb = tk.Checkbutton(row, text=label, variable=var, font=f_done if it["done"] else f_body, anchor="w",
                                 justify="left", wraplength=240, bg=pal["bg"], fg=fg,
                                 activebackground=pal["bg"], activeforeground=fg,
                                 selectcolor=pal["entry_bg"] if self.is_dark() else pal["surface"],
                                 command=lambda i=it["id"], v=var: self.app.todo_set_done(i, v.get()))
-            if it["done"]:
-                cb.configure(font=("Malgun Gothic", 10, "overstrike"))
             cb.pack(side="left", fill="x", expand=True)
-            tk.Button(row, text="✕", font=SMALL, width=2, relief="flat", bg=pal["bg"], fg=pal["muted"],
+            tk.Button(row, text="✕", font=f_small, width=2, relief="flat", bg=pal["bg"], fg=pal["muted"],
                       cursor="hand2", command=lambda i=it["id"]: self.app.todo_delete(i)).pack(side="right")
-            tk.Button(row, text="✎", font=SMALL, width=2, relief="flat", bg=pal["bg"], fg=pal["accent"],
+            tk.Button(row, text="복사", font=f_small, relief="flat", bg=pal["bg"], fg=pal["fg"],
+                      cursor="hand2", command=lambda t=it["text"]: self.copy_text(t)).pack(side="right")
+            tk.Button(row, text="✎", font=f_small, width=2, relief="flat", bg=pal["bg"], fg=pal["accent"],
                       cursor="hand2", command=lambda i=it["id"]: self.edit_todo(i)).pack(side="right")
+            has_memo = bool(hasattr(self.app, "todo_linked_memo") and self.app.todo_linked_memo(it["id"]))
+            mbtn = tk.Button(row, text="📝", font=f_small, width=2, relief="flat",
+                             bg=pal["accent_bg"] if has_memo else pal["bg"],
+                             fg=pal["accent_fg"] if has_memo else pal["muted"],
+                             cursor="hand2",
+                             command=lambda i=it["id"]: hasattr(self.app, "todo_open_memo") and self.app.todo_open_memo(i))
+            mbtn.pack(side="right", padx=(0, 2))
+            mbtn.bind("<Button-3>", lambda e, tid=it["id"]: self.memo_link_menu(e, tid))
             if not it["done"]:
-                tk.Button(row, text="▶", font=SMALL, width=2, relief="flat", bg=pal["bg"], fg="#e0533f",
+                tk.Button(row, text="▶", font=f_small, width=2, relief="flat", bg=pal["bg"], fg="#e0533f",
                           cursor="hand2", command=lambda i=it["id"]: self.app.todo_focus(i)).pack(side="right")
                 label, color = due_label(it.get("due"))
-                tk.Button(row, text=label or "마감", font=SMALL, relief="flat", bg=pal["bg"],
+                tk.Button(row, text=label or "마감", font=f_small, relief="flat", bg=pal["bg"],
                           fg=color or pal["muted"], cursor="hand2",
                           command=lambda i=it["id"]: self.ask_due(i)).pack(side="right")
                 star = it.get("star", 0)
-                tk.Button(row, text="★" * star if star else "☆", font=SMALL, relief="flat", bg=pal["bg"],
+                tk.Button(row, text="★" * star if star else "☆", font=f_small, relief="flat", bg=pal["bg"],
                           fg="#f2a900" if star else pal["muted"], cursor="hand2",
                           command=lambda i=it["id"]: self.app.todo_star(i)).pack(side="right")
         left = len(self.app.todos.pending())
         done = len(self.app.todos.items) - left
         self.footer.config(text=f"남은 일 {left}개 · 오늘 완료 {done}개 · 완료한 일은 내일 정리돼요")
+
+    def copy_text(self, text):
+        if not text:
+            return
+        self.win.clipboard_clear()
+        self.win.clipboard_append(text)
+        self.footer.config(text="✓ 클립보드에 복사했어요!")
+        self.win.after(1800, lambda: self.alive() and self.refresh())
+
+    def copy_all(self):
+        items = self.app.todos.sorted_items()
+        if not items:
+            self.footer.config(text="복사할 할 일이 없어요.")
+            return
+        lines = [f"- [{'x' if it['done'] else ' '}] {it['text']}" for it in items]
+        self.copy_text("\n".join(lines))
 
     def edit_todo(self, tid):
         it = self.app.todos.get(tid)
@@ -1302,6 +1426,30 @@ class TodoWindow(Window):
             w.text_e.focus_set()
         else:
             editors[tid] = TodoEditWindow(self.app, it)
+
+    def memo_link_menu(self, e, tid):
+        """할 일의 📝 버튼 우클릭 메뉴: 연결된 메모 열기 / 새 메모 연결 / 기존 메모 연결 / 해제."""
+        m = tk.Menu(self.win, tearoff=0)
+        linked = self.app.todo_linked_memo(tid) if hasattr(self.app, "todo_linked_memo") else None
+        if linked:
+            m.add_command(label="📝 연결된 메모 열기", command=lambda: self.app.todo_open_memo(tid))
+            m.add_command(label="✎ 연결된 메모 수정 창...", command=lambda: MemoEditWindow(self.app, linked))
+            m.add_command(label="연결 해제", command=lambda: self.app.todo_unlink_memo(tid))
+            m.add_separator()
+        m.add_command(label="+ 새 메모 만들어 연결", command=lambda: self.app.todo_open_memo(tid, force_new=True))
+        memos = getattr(self.app, "memos", None)
+        if memos and memos.items:
+            sub = tk.Menu(m, tearoff=0)
+            for item in memos.items[:15]:
+                preview = " ".join(item["text"].split())[:28] or "(빈 메모)"
+                mark = "✓ " if linked is item else "   "
+                sub.add_command(label=f"{mark}{preview}",
+                                command=lambda it=item: self.app.todo_link_memo(tid, it))
+            m.add_cascade(label="🔗 기존 메모에서 골라 연결", menu=sub)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
 
     def ask_due(self, tid):
         from tkinter import simpledialog
@@ -1644,26 +1792,98 @@ class MemoInput(Window):
 
     def build(self):
         w = self.win
-        w.resizable(False, False)
-        body = tk.Frame(w, padx=12, pady=10)
-        body.pack()
-        self.text = tk.Text(body, font=FONT, width=40, height=4, wrap="word")
-        self.text.pack()
-        tk.Label(body, text="Enter 줄바꿈 · Shift+Enter 저장 · Esc 닫기", font=SMALL,
-                 fg="#777777").pack(anchor="w", pady=(4, 0))
+        w.minsize(620, 380)
+        self._saved_memo = None
+        self._saved_text = ""
+        self._autosave_job = None
+        body = tk.Frame(w, padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        bar = tk.Frame(body)
+        bar.pack(side="bottom", fill="x", pady=(8, 0))
+        self.pin_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(bar, text="개별 포스트잇 카드로도 붙이기", variable=self.pin_var, font=SMALL).pack(side="left")
+        tk.Button(bar, text="저장 후 닫기", font=FONT, bg="#eef4ff", cursor="hand2", padx=12,
+                  command=self.save_now).pack(side="right")
+        tk.Button(bar, text="📋 복사", font=FONT, cursor="hand2", padx=8,
+                  command=self.copy_now).pack(side="right", padx=(0, 6))
+        self._default_hint = "입력하면 자동 저장돼요 · Enter 줄바꿈 · Shift+Enter 저장 후 닫기 · Esc 닫기"
+        self.hint_lbl = tk.Label(body, text=self._default_hint, font=SMALL, fg="#777777")
+        self.hint_lbl.pack(side="bottom", anchor="w", pady=(6, 0))
+        tbox = tk.Frame(body)
+        tbox.pack(fill="both", expand=True)
+        sb = tk.Scrollbar(tbox, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.text = tk.Text(tbox, font=FONT, width=66, height=12, wrap="word", undo=True,
+                            padx=8, pady=6, spacing2=2, yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.text.yview)
         self.text.bind("<Return>", self.on_enter)
+        self.text.bind("<KeyRelease>", self._schedule_autosave)
+        self.text.bind("<FocusOut>", lambda e: self.autosave())
         self.text.focus_set()
 
+    def _schedule_autosave(self, _e=None):
+        if self._autosave_job:
+            try:
+                self.win.after_cancel(self._autosave_job)
+            except tk.TclError:
+                pass
+        self._autosave_job = self.win.after(800, self.autosave)
+
+    def autosave(self):
+        if self._autosave_job:
+            try:
+                self.win.after_cancel(self._autosave_job)
+            except tk.TclError:
+                pass
+            self._autosave_job = None
+        if not self.alive():
+            return False
+        text = self.text.get("1.0", "end").strip()
+        if not text or text == self._saved_text:
+            return False
+        if self._saved_memo is None:
+            if self.pin_var.get() and hasattr(self.app, "sticky_new_memo"):
+                self.app.sticky_new_memo(text=text)
+            else:
+                self.app.memo_add(text)
+            self._saved_memo = self.app.memos.items[0] if self.app.memos.items else None
+        else:
+            if hasattr(self.app, "memo_update"):
+                self.app.memo_update(self._saved_memo, text)
+            else:
+                self.app.memos.update(self._saved_memo, text)
+        self._saved_text = text
+        self.hint_lbl.config(text=f"✓ 자동 저장됨 ({time.strftime('%H:%M:%S')}) · Shift+Enter 닫기")
+        return True
+
+    def copy_now(self):
+        txt = self.text.get("1.0", "end").strip()
+        if not txt:
+            return
+        self.win.clipboard_clear()
+        self.win.clipboard_append(txt)
+        self.hint_lbl.config(text="✓ 클립보드에 복사했어요!")
+        self.win.after(1800, lambda: self.alive() and self.hint_lbl.config(text=self._default_hint))
+
     def has_unsaved(self):
-        return bool(self.text.get("1.0", "end").strip())
+        cur = self.text.get("1.0", "end").strip()
+        return bool(cur and cur != self._saved_text)
+
+    def close_if_safe(self):
+        self.autosave()
+        self.close()
+
+    def save_now(self):
+        self.autosave()
+        if self._saved_memo is not None and self.pin_var.get() and getattr(self.app, "stickies", None):
+            self.app.stickies.pin_memo(self._saved_memo)
+        self.close()
 
     def on_enter(self, e):
         if not e.state & 0x1:                # Enter = 줄바꿈, Shift+Enter = 저장
             return None
-        text = self.text.get("1.0", "end").strip()
-        if text:
-            self.app.memo_add(text)
-        self.close()
+        self.save_now()
         return "break"
 
 
@@ -1679,19 +1899,23 @@ class MemoEditWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(360, 200)
-        body = tk.Frame(w, padx=12, pady=10)
+        w.minsize(640, 420)
+        self._autosave_job = None
+        self._saved_text = self.original.strip()
+        body = tk.Frame(w, padx=14, pady=12)
         body.pack(fill="both", expand=True)
         bar = tk.Frame(body)                     # 창을 줄여도 버튼이 남게 먼저 배치
         bar.pack(side="bottom", fill="x", pady=(8, 0))
-        tk.Label(bar, text="Enter 줄바꿈 · Shift+Enter 저장 · Esc 닫기", font=SMALL,
-                 fg="#777777").pack(side="left")
-        tk.Button(bar, text="취소", font=FONT, width=6, command=self.close).pack(side="right")
-        tk.Button(bar, text="저장", font=FONT, width=6, command=self.save).pack(side="right", padx=6)
+        self.hint_lbl = tk.Label(bar, text="입력하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기", font=SMALL,
+                                 fg="#777777")
+        self.hint_lbl.pack(side="left")
+        tk.Button(bar, text="닫기", font=FONT, width=6, command=self.close_if_safe).pack(side="right")
+        tk.Button(bar, text="저장", font=FONT, width=6, bg="#eef4ff", command=self.save).pack(side="right", padx=6)
+        tk.Button(bar, text="📋 복사", font=FONT, command=self.copy_now).pack(side="right")
         sb = tk.Scrollbar(body, orient="vertical")
         sb.pack(side="right", fill="y")
-        self.text = tk.Text(body, font=FONT, width=46, height=9, wrap="word", undo=True,
-                            yscrollcommand=sb.set)
+        self.text = tk.Text(body, font=FONT, width=68, height=15, wrap="word", undo=True,
+                            padx=8, pady=6, spacing2=2, yscrollcommand=sb.set)
         self.text.pack(side="left", fill="both", expand=True)
         sb.config(command=self.text.yview)
         self.text.insert("1.0", self.original)
@@ -1699,6 +1923,50 @@ class MemoEditWindow(Window):
         self.text.mark_set("insert", "end-1c")
         self.text.see("insert")
         self.text.bind("<Return>", self.on_enter)
+        self.text.bind("<KeyRelease>", self._schedule_autosave)
+        self.text.bind("<FocusOut>", lambda e: self.autosave())
+
+    def _schedule_autosave(self, _e=None):
+        if self._autosave_job:
+            try:
+                self.win.after_cancel(self._autosave_job)
+            except tk.TclError:
+                pass
+        self._autosave_job = self.win.after(800, self.autosave)
+
+    def autosave(self):
+        if self._autosave_job:
+            try:
+                self.win.after_cancel(self._autosave_job)
+            except tk.TclError:
+                pass
+            self._autosave_job = None
+        if not self.alive():
+            return False
+        text = self.content()
+        if not text or text == self._saved_text or len(text) > self.app.memos.MAX_LEN:
+            return False
+        if hasattr(self.app, "memo_update"):
+            self.app.memo_update(self.memo, text)
+        else:
+            self.app.memos.update(self.memo, text)
+        self._saved_text = text
+        self.hint_lbl.config(text=f"✓ 자동 저장됨 ({time.strftime('%H:%M:%S')})")
+        return True
+
+    def close_if_safe(self):
+        self.autosave()
+        self.close()
+
+    def copy_now(self):
+        txt = self.content()
+        if not txt:
+            return
+        self.win.clipboard_clear()
+        self.win.clipboard_append(txt)
+        self.hint_lbl.config(text="✓ 클립보드에 복사했어요!")
+        self.win.after(1800, lambda: self.alive() and self.hint_lbl.config(
+            text="입력하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기"))
 
     def content(self):
         return self.text.get("1.0", "end").strip()
@@ -1763,8 +2031,15 @@ class MemoListWindow(Window):
         top.pack(fill="x")
         tk.Button(top, text="새 메모 (Ctrl+Alt+M)", font=FONT,
                   command=lambda: self.app.open_window("memo")).pack(side="left")
+        tk.Button(top, text="📝 메모 포스트잇", font=FONT, bg="#eef4ff", cursor="hand2",
+                  command=lambda: hasattr(self.app, "sticky_open_memos") and self.app.sticky_open_memos()).pack(
+            side="left", padx=(6, 0))
+        tk.Button(top, text="+ 새 포스트잇", font=FONT, cursor="hand2",
+                  command=lambda: hasattr(self.app, "sticky_new_memo") and self.app.sticky_new_memo()).pack(
+            side="left", padx=(4, 0))
         tk.Button(top, text="모두 지우기", font=FONT, command=self.clear_all).pack(side="right")
         tk.Button(top, text="마크다운으로 내보내기...", font=FONT, command=self.export).pack(side="right", padx=6)
+        tk.Button(top, text="📋 전체 복사", font=FONT, command=self.copy_all).pack(side="right")
         find = tk.Frame(w, padx=12)
         find.pack(fill="x")
         tk.Label(find, text="검색", font=FONT).pack(side="left")
@@ -1854,12 +2129,20 @@ class MemoListWindow(Window):
         else:
             self.editors[id(memo)] = MemoEditWindow(self.app, memo)
 
+    def apply_theme(self):
+        super().apply_theme()
+        self.refresh()
+
     def refresh(self):
         if not self.alive():
             return
         for child in self.rows.winfo_children():
             child.destroy()
         self.labels = []
+        import theme
+        pal = theme.palette(self.theme_mode())
+        f_body = theme.font_spec("body", self.font_scale(), self.font_family(), self.win)
+        f_small = theme.font_spec("small", self.font_scale(), self.font_family(), self.win)
         total, query = len(self.app.memos.items), self.query.get().strip()
         found = self.app.memos.search(query)
         info = f"{total}개 중 {len(found)}개 찾음" if query else f"메모 {total}개"
@@ -1870,34 +2153,44 @@ class MemoListWindow(Window):
             c.destroy()
         for tag, n in self.app.memos.tags():
             on = query.casefold() == "#" + tag.casefold()
-            tk.Button(self.tagbar, text=f"#{tag} {n}", font=SMALL, relief="sunken" if on else "groove",
-                      bg="#e8e0ff" if on else None,
+            tk.Button(self.tagbar, text=f"#{tag} {n}", font=f_small, relief="sunken" if on else "groove",
+                      bg=pal["accent_bg"] if on else pal["btn_bg"],
+                      fg=pal["accent_fg"] if on else pal["fg"],
                       command=lambda t=tag, on=on: self.query.set("" if on else "#" + t)).pack(side="left", padx=(0, 4))
         if not found:
             tk.Label(self.rows, text=f"'{query}' 검색 결과가 없어요" if query else "메모가 없어요",
-                     font=FONT, fg="#888888").pack(anchor="w", pady=10)
-        import theme
-        pal = theme.palette(self.is_dark())
+                     font=f_body, bg=pal["bg"], fg=pal["muted"]).pack(anchor="w", pady=10)
         for i, m in found[:self.MAX_ROWS]:
             row = tk.Frame(self.rows, pady=3, bg=pal["bg"])
             row.pack(fill="x")
             when = time.strftime("%m/%d %H:%M", time.localtime(m["created"]))
-            date = tk.Label(row, text=when, font=SMALL, bg=pal["bg"], fg=pal["muted"], width=11, anchor="nw")
+            date = tk.Label(row, text=when, font=f_small, bg=pal["bg"], fg=pal["muted"], width=11, anchor="nw")
             date.pack(side="left")
-            tk.Button(row, text="✕", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["muted"], cursor="hand2",
+            tk.Button(row, text="✕", font=f_small, relief="flat", bg=pal["bg"], fg=pal["muted"], cursor="hand2",
                       command=lambda i=i: self.app.memo_delete(i)).pack(side="right")
-            tk.Button(row, text="복사", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["fg"], cursor="hand2",
+            tk.Button(row, text="복사", font=f_small, relief="flat", bg=pal["bg"], fg=pal["fg"], cursor="hand2",
                       command=lambda t=m["text"]: self.copy(t)).pack(side="right")
-            tk.Button(row, text="수정", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["accent"], cursor="hand2",
+            tk.Button(row, text="수정", font=f_small, relief="flat", bg=pal["bg"], fg=pal["accent"], cursor="hand2",
                       command=lambda m=m: self.edit(m)).pack(side="right")
-            tk.Button(row, text="할 일로", font=SMALL, relief="flat", bg=pal["bg"], fg=pal["chat_name"], cursor="hand2",
+            tk.Button(row, text="할 일로", font=f_small, relief="flat", bg=pal["bg"], fg=pal["chat_name"], cursor="hand2",
                       command=lambda i=i: self.app.memo_to_todo(i)).pack(side="right")
             pinned = bool(m.get("pinned"))
-            tk.Button(row, text="📌" if pinned else "고정", font=SMALL, relief="flat", bg=pal["bg"],
-                      fg="#c05000" if pinned else pal["muted"], cursor="hand2",
+            tk.Button(row, text="📌" if pinned else "고정", font=f_small, relief="flat", bg=pal["bg"],
+                      fg="#f59e0b" if pinned else pal["muted"], cursor="hand2",
                       command=lambda m=m: self.pin(m)).pack(side="right")
+            stickies = getattr(self.app, "stickies", None)
+            on_desk = bool(stickies and stickies.is_memo_pinned(m))
+            tk.Button(row, text="✓ 포스트잇" if on_desk else "포스트잇", font=f_small, relief="flat",
+                      bg=pal["accent_bg"] if on_desk else pal["bg"],
+                      fg=pal["accent_fg"] if on_desk else pal["ok"], cursor="hand2",
+                      command=lambda m=m: self.toggle_sticky(m)).pack(side="right", padx=(0, 2))
             pin_bg = pal["sugg_bg"] if pinned else pal["bg"]
-            label = tk.Label(row, text=m["text"], font=FONT, anchor="w", justify="left",
+            linked_todos = self.app.todos.find_by_memo_sid(m.get("sid")) if hasattr(self.app, "todos") else []
+            badge = ""
+            if linked_todos:
+                t_txt = linked_todos[0]["text"]
+                badge = f"[🔗 할 일: {t_txt[:18]}{'…' if len(t_txt) > 18 else ''}]\n"
+            label = tk.Label(row, text=badge + m["text"], font=f_body, anchor="w", justify="left",
                              wraplength=self.wrap_width(), bg=pin_bg, fg=pal["fg"])
             label.pack(side="left", fill="x", expand=True)
             self.labels.append(label)
@@ -1908,12 +2201,29 @@ class MemoListWindow(Window):
             label.bind("<Leave>", lambda e, lb=label, c=pal["fg"]: lb.configure(fg=c))
 
     def copy(self, text):
+        if not text:
+            return
         self.win.clipboard_clear()
         self.win.clipboard_append(text)
+        self.info.config(text="✓ 클립보드에 복사했어요!")
+        self.win.after(1800, lambda: self.alive() and self.refresh())
+
+    def copy_all(self):
+        query = self.query.get().strip()
+        memos = [m["text"].strip() for _, m in self.app.memos.search(query) if m["text"].strip()]
+        if not memos:
+            self.info.config(text="복사할 메모가 없어요.")
+            return
+        self.copy("\n\n---\n\n".join(memos))
 
     def pin(self, memo):
         if self.app.memos.toggle_pin(memo) is not None:
             self.app.after_memo_change()
+
+    def toggle_sticky(self, memo):
+        if hasattr(self.app, "sticky_pin_memo"):
+            self.app.sticky_pin_memo(memo)
+        self.refresh()
 
     def export(self):
         """지금 보이는 메모(검색 중이면 찾은 것만)를 .md 파일로."""
@@ -2240,19 +2550,28 @@ class SettingsWindow(Window):
 
         # ===== 5. 화면 · 백업 =====
         t5 = make_tab("화면 · 백업")
-        section(t5, "화면 테마")
-        radio(t5, "theme", [("auto", "Windows 설정 따름 (자동)"), ("light", "라이트 모드"), ("dark", "다크 모드")])
-        note(t5, "저장하면 열려 있는 모든 보조 창과 대화 창에 바로 적용돼요.")
+        section(t5, "화면 테마 · 출력 가독성")
+        radio(t5, "theme", [("high_contrast_dark", "고대비 다크 (눈에 띄게)"),
+                            ("high_contrast_light", "고대비 라이트 (선명하게)")])
+        v_theme = self.vars["theme"]
+        f_th = row(t5)
+        for val, text in (("dark", "다크 모드"), ("light", "라이트 모드"), ("auto", "Windows 설정 따름 (자동)")):
+            tk.Radiobutton(f_th, text=text, value=val, variable=v_theme, font=FONT).pack(side="left", padx=(0, 10))
+        radio(t5, "font_scale", [("normal", "글자 보통"), ("large", "글자 크게 (추천)"), ("xlarge", "글자 아주 크게")])
+        radio(t5, "font_family", [("auto", "폰트 자동 (선명한 고딕)"), ("Malgun Gothic", "맑은 고딕"),
+                                  ("Noto Sans KR", "Noto Sans KR")])
+        note(t5, "저장하면 대화 창·보조 창·펫 말풍선·이름표·알림 팝업과 주간 리포트에 바로 적용돼요.")
 
-        section(t5, "알림 · 캡처")
+        section(t5, "바탕화면 포스트잇 · 알림 · 캡처")
+        check(row(t5), "sticky_on", "시작할 때 PC 바탕화면 포스트잇 보이기 (할 일 · 메모 실시간 연동)")
         check(row(t5), "alert_popup", "알림·타이머 팝업 띄우기 (미루기 단추)")
         check(row(t5), "ocr_copy", "캡처에서 글자를 뽑으면 바로 클립보드에 복사")
 
         section(t5, "창 크기")
         f = row(t5)
         tk.Label(f, text="대화 창  폭", font=FONT).pack(side="left")
-        spin(f, "chat_w", 320, 1600, "px  높이")
-        spin(f, "chat_h", 300, 1400, "px")
+        spin(f, "chat_w", 320, 2200, "px  높이")
+        spin(f, "chat_h", 300, 1800, "px")
         f = row(t5)
         tk.Label(f, text="다른 창  폭", font=FONT).pack(side="left")
         spin(f, "win_w_pct", 70, 250, "%  높이")
@@ -2312,7 +2631,7 @@ class SettingsWindow(Window):
     def save(self):
         from autostart import autostart_enabled, set_autostart
         new = {}
-        str_keys = {"focus_sound", "meeting_mode", "season", "theme"}
+        str_keys = {"focus_sound", "meeting_mode", "season", "theme", "font_scale", "font_family"}
         for key, v in self.vars.items():
             if isinstance(v, tk.BooleanVar):
                 new[key] = bool(v.get())
@@ -2343,7 +2662,7 @@ class SettingsWindow(Window):
         split = lambda s: [x.strip() for x in s.replace("\n", ",").split(",") if x.strip()][:50]
         new["distract_words"] = split(self.words.get())
         new["meeting_ignore"] = split(self.ignore.get())
-        for key, lo, hi in (("chat_w", 320, 1600), ("chat_h", 300, 1400), ("win_w_pct", 70, 250),
+        for key, lo, hi in (("chat_w", 320, 2200), ("chat_h", 300, 1800), ("win_w_pct", 70, 250),
                             ("win_h_pct", 70, 250), ("break_minutes", 10, 240),
                             ("water_goal", 1, 30), ("stretch_goal", 1, 30)):
             new[key] = max(lo, min(hi, new[key]))

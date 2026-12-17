@@ -33,9 +33,19 @@ class WorkMixin:
             self.after_memo_change()
 
     def memo_delete(self, i):
+        dead_sid = None
         if 0 <= i < len(self.memos.items):
+            dead_sid = self.memos.items[i].get("sid")
             self.trash = ("memo", dict(self.memos.items[i]), i)   # '되돌려줘'
         self.memos.delete(i)
+        if dead_sid:
+            cleaned = False
+            for it in self.todos.find_by_memo_sid(dead_sid):
+                it["memo_sid"] = None
+                cleaned = True
+            if cleaned:
+                self.todos.save()
+                self.after_todo_change()
         self.after_memo_change()
 
     def undo_delete(self):
@@ -74,10 +84,89 @@ class WorkMixin:
     def after_memo_change(self):
         if not self.memos.items:
             self.memo_holder = None
-        self.tray.update_menu()
+        if getattr(self, "stickies", None):
+            self.stickies.sync_memos()
+        if getattr(self, "tray", None) and not getattr(self, "sticky_only", False):
+            self.tray.update_menu()
         w = self.ui_windows.get("memos")
         if w and w.alive():
             w.refresh()
+
+    # ----- 바탕화면 포스트잇 (할 일 · 메모 연동)
+    def sticky_toggle_all(self):
+        if getattr(self, "stickies", None):
+            self.stickies.toggle_visible()
+
+    def sticky_open_todo(self):
+        if getattr(self, "stickies", None):
+            return self.stickies.open_todo_sticky()
+        return None
+
+    def sticky_open_memos(self):
+        if getattr(self, "stickies", None):
+            return self.stickies.open_memo_board_sticky()
+        return None
+
+    def sticky_new_memo(self, text="", color=None):
+        if getattr(self, "stickies", None):
+            return self.stickies.create_memo_sticky(text=text, color=color)
+        return None
+
+    def sticky_pin_memo(self, memo, color=None):
+        if getattr(self, "stickies", None):
+            return self.stickies.toggle_memo_pin(memo) if color is None else bool(self.stickies.pin_memo(memo, color=color))
+        return False
+
+    def sticky_arrange(self):
+        if getattr(self, "stickies", None):
+            self.stickies.arrange()
+
+    # ----- 할 일 ↔ 메모 직접 연결
+    def todo_linked_memo(self, tid):
+        """할 일 tid에 연결된 메모 dict 반환 (없거나 삭제됐으면 None)."""
+        it = self.todos.get(tid)
+        if not it or not it.get("memo_sid"):
+            return None
+        return self.memos.find_by_sid(it["memo_sid"])
+
+    def todo_link_memo(self, tid, memo):
+        """할 일 tid를 기존 메모와 연결하고 양쪽 UI·포스트잇을 동기화."""
+        it = self.todos.get(tid)
+        if not it or memo is None:
+            return None
+        sid = self.memos.ensure_sid(memo)
+        self.todos.set_memo_sid(tid, sid)
+        self.after_todo_change()
+        self.after_memo_change()
+        return memo
+
+    def todo_unlink_memo(self, tid):
+        """할 일 tid와 메모의 연결 해제 (메모 자체는 삭제하지 않음)."""
+        if self.todos.set_memo_sid(tid, None):
+            self.after_todo_change()
+            self.after_memo_change()
+
+    def todo_open_memo(self, tid, force_new=False):
+        """할 일의 메모 아이콘 클릭: 연결된 메모 포스트잇 열기 (없으면 새 메모 생성·연결 후 포스트잇 열기)."""
+        it = self.todos.get(tid)
+        if not it:
+            return None
+        memo = None if force_new else self.todo_linked_memo(tid)
+        if memo is None:
+            self.memos.add(f"[{it['text']}]\n")
+            memo = self.memos.items[0]
+            sid = self.memos.ensure_sid(memo)
+            self.todos.set_memo_sid(tid, sid)
+            self.after_todo_change()
+            self.after_memo_change()
+        if getattr(self, "stickies", None):
+            w = self.stickies.pin_memo(memo)
+            if w and w.alive() and hasattr(w, "text"):
+                w.text.focus_set()
+                w.text.mark_set("insert", "end")
+            return memo
+        prod.MemoEditWindow(self, memo)
+        return memo
 
     def plan_save(self, items):
         self.journal.day()["plan"] = items
@@ -106,7 +195,8 @@ class WorkMixin:
         self.stats.save(force=True)
         path = prod.weekly_report(self.stats, self.journal, self.settings["goal_pomos"],
                                   self.settings["workday_weekdays"], habits=self.habits,
-                                  health_goals=(self.settings["water_goal"], self.settings["stretch_goal"]))
+                                  health_goals=(self.settings["water_goal"], self.settings["stretch_goal"]),
+                                  theme_mode=self.theme_mode(), font_scale=self.font_scale())
         shell.startfile(path)
         return path
 
@@ -191,7 +281,10 @@ class WorkMixin:
 
     def after_todo_change(self):
         self.update_sign()
-        self.tray.update_menu()
+        if getattr(self, "stickies", None):
+            self.stickies.sync_todos()
+        if getattr(self, "tray", None) and not getattr(self, "sticky_only", False):
+            self.tray.update_menu()
         self.refresh_windows_ui()
 
     # ----- 4. 마감일·중요도

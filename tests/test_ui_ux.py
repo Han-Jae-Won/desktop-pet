@@ -1,6 +1,7 @@
 """UI 및 사용성 개선 기능 단위·스모크 테스트 (theme, chat_ui, launcher, alerts, ui_guides, settings)."""
 import os
 import sys
+import tempfile
 import tkinter as tk
 import unittest
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import chat_ui
 import config
 import extras as ex
 import productivity as prod
+import programs as pg
 import theme
 import ui_guides
 
@@ -22,15 +24,36 @@ import ui_guides
 class ThemeAndConfigTests(unittest.TestCase):
     def test_theme_modes_and_palettes(self):
         self.assertTrue(theme.is_dark_mode("dark"))
+        self.assertTrue(theme.is_dark_mode("high_contrast_dark"))
         self.assertFalse(theme.is_dark_mode("light"))
-        for dark in (False, True):
-            p = theme.palette(dark)
-            for key in ("bg", "surface", "fg", "muted", "accent", "btn_bg", "chat_me", "chat_pet", "sugg_bg"):
+        self.assertFalse(theme.is_dark_mode("high_contrast_light"))
+        self.assertTrue(theme.is_high_contrast("high_contrast_dark"))
+        self.assertTrue(theme.is_high_contrast("high_contrast_light"))
+        self.assertFalse(theme.is_high_contrast("light"))
+        self.assertFalse(theme.is_high_contrast("dark"))
+        for mode in (False, True, "light", "dark", "high_contrast_dark", "high_contrast_light"):
+            p = theme.palette(mode)
+            for key in ("bg", "surface", "fg", "muted", "accent", "btn_bg", "chat_me", "chat_me_bg",
+                        "chat_pet", "chat_head", "chat_code_bg", "sugg_bg",
+                        "bubble_bg", "bubble_border", "bubble_fg", "term_bg", "term_fg"):
                 self.assertIn(key, p)
                 self.assertTrue(p[key].startswith("#"))
 
+    def test_font_scale_and_family_presets(self):
+        sz_n = theme.font_spec("body", "normal")[1]
+        sz_l = theme.font_spec("body", "large")[1]
+        sz_x = theme.font_spec("body", "xlarge")[1]
+        self.assertTrue(sz_n < sz_l < sz_x)
+        self.assertLess(theme.bubble_font_opts("xlarge")["size"], theme.bubble_font_opts("large")["size"])
+        self.assertLess(theme.bubble_font_opts("large")["size"], theme.bubble_font_opts("normal")["size"])
+        self.assertLess(theme.tag_font_opts("normal")["size"], theme.tag_font_opts("xlarge")["size"])
+        self.assertEqual(theme.normalize_font_scale("invalid"), "large")
+        self.assertEqual(theme.normalize_font_family("invalid"), "auto")
+
     def test_new_default_settings_and_hotkeys(self):
-        self.assertIn("theme", config.DEFAULT_SETTINGS)
+        self.assertEqual(config.DEFAULT_SETTINGS["theme"], "high_contrast_dark")
+        self.assertEqual(config.DEFAULT_SETTINGS["font_scale"], "large")
+        self.assertEqual(config.DEFAULT_SETTINGS["font_family"], "auto")
         self.assertIn("pet_alpha", config.DEFAULT_SETTINGS)
         self.assertIn("welcomed", config.DEFAULT_SETTINGS)
         self.assertIn("hotkey_map", config.DEFAULT_SETTINGS)
@@ -119,13 +142,33 @@ class AlertsAndUiSmokeTests(unittest.TestCase):
             self.assertTrue(icon)
             self.assertEqual(len(light_c), 4)
             self.assertEqual(len(dark_c), 4)
+            for hc_mode in ("high_contrast_dark", "high_contrast_light"):
+                self.assertIn(kind, alerts.HC_STYLES[hc_mode])
+                self.assertEqual(len(alerts.HC_STYLES[hc_mode][kind]), 4)
+
+    def test_weekly_report_high_contrast_html(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stats = prod.Stats.__new__(prod.Stats)
+            stats.data = {}
+            journal = prod.Journal.__new__(prod.Journal)
+            journal.data = {}
+            with mock.patch.object(prod, "REPORTS_DIR", tmp):
+                path = prod.weekly_report(stats, journal, 6, True,
+                                          theme_mode="high_contrast_dark", font_scale="xlarge")
+                with open(path, encoding="utf-8") as f:
+                    html = f.read()
+            self.assertIn("Noto Sans KR", html)
+            self.assertIn("font-size:18px", html)
+            self.assertIn("#0c1018", html)
+            self.assertIn("@media print", html)
 
     def test_windows_build_and_theme_smoke(self):
         root = tk.Tk()
         root.withdraw()
         try:
             settings = dict(config.DEFAULT_SETTINGS)
-            settings["theme"] = "dark"
+            settings["theme"] = "high_contrast_dark"
+            settings["font_scale"] = "large"
             dummy_app = SimpleNamespace(
                 root=root,
                 settings=settings,
@@ -136,11 +179,15 @@ class AlertsAndUiSmokeTests(unittest.TestCase):
                 launcher=ex.Launcher(),
                 fullscreen=None,
                 dnd=False,
-                is_dark=lambda: True,
+                theme_mode=lambda: theme.resolve_theme(settings.get("theme", "high_contrast_dark")),
+                is_dark=lambda: theme.is_dark_mode(settings.get("theme", "high_contrast_dark")),
+                font_scale=lambda: theme.normalize_font_scale(settings.get("font_scale", "large")),
+                font_family=lambda: theme.normalize_font_family(settings.get("font_family", "auto")),
                 work_area=lambda x, y: (0, 0, 1920, 1040),
                 group_choices=lambda: [("", "기본 (16)"), ("dino", "공룡 (7)")],
                 set_group=lambda g: None,
-                set_theme=lambda m: None,
+                set_theme=lambda m: settings.update({"theme": m}),
+                set_font_scale=lambda sc: settings.update({"font_scale": sc}),
                 cycle_theme=lambda: None,
                 open_window=lambda k: None,
                 open_super_chat=lambda: None,
@@ -156,17 +203,35 @@ class AlertsAndUiSmokeTests(unittest.TestCase):
                 set_hotkeys=lambda m: settings.update({"hotkey_map": dict(m)}),
                 stop_hotkeys=lambda: None,
                 start_hotkeys=lambda: None,
+                stop_bash=lambda: None,
                 todo_update=lambda tid, text, due=..., star=None: None,
             )
             dummy_app.launcher.built = 10**12  # 시작 메뉴 디스크 스캔 건너뜀
             dummy_app.launcher.index = []
 
             for cls in (ui_guides.ShortcutWindow, ui_guides.HotkeyConfigWindow,
-                        ui_guides.WelcomeWindow, prod.SettingsWindow, ex.LauncherWindow):
+                        ui_guides.WelcomeWindow, ui_guides.HelpGuideWindow,
+                        prod.SettingsWindow, ex.LauncherWindow, pg.BashWindow):
                 w = cls(dummy_app)
                 self.assertTrue(w.alive())
+                if cls is ui_guides.HelpGuideWindow:
+                    self.assertEqual(len(w.canvases), 4)
+                    for cv, _ in w.canvases:
+                        self.assertGreater(len(cv.find_all()), 5)
+                    settings["theme"] = "high_contrast_light"
+                    w.apply_theme()
+                    settings["theme"] = "high_contrast_dark"
                 if cls in (prod.SettingsWindow, ui_guides.HotkeyConfigWindow):
                     self.assertFalse(w.has_unsaved())
+                if cls is pg.BashWindow:
+                    # 고대비 라이트로 전환해도 터미널 배경은 어두운 고대비 유지
+                    settings["theme"] = "high_contrast_light"
+                    settings["font_scale"] = "xlarge"
+                    w.apply_theme()
+                    self.assertEqual(str(w.text.cget("bg")).lower(),
+                                     theme.palette("high_contrast_light")["term_bg"])
+                    settings["theme"] = "high_contrast_dark"
+                    settings["font_scale"] = "large"
                 w.close()
                 self.assertFalse(w.alive())
 
@@ -180,9 +245,10 @@ class AlertsAndUiSmokeTests(unittest.TestCase):
             te.save()
             self.assertFalse(te.alive())
 
-            # 알림 팝업 다크모드 + 다중 팝업 '모두 닫기' 스모크 테스트
+            # 알림 팝업 고대비 다크/라이트 + 다중 팝업 '모두 닫기' 스모크 테스트
             mgr = alerts.Alerts(dummy_app)
             mgr.show("할 일", "테스트 알림 1", timeout=60, kind="reminder")
+            settings["theme"] = "high_contrast_light"
             mgr.show("타이머", "테스트 타이머 2", timeout=60, kind="timer")
             self.assertEqual(len(mgr.shown), 2)
             mgr.shown[0].pause_timer()
