@@ -378,7 +378,9 @@ class HelpGuideWindow(Window):
         tk.Button(bar, text="단축키 · 조작 안내...", font=FONT, cursor="hand2",
                   command=lambda: self.app.open_window("shortcuts")).pack(side="left", padx=(0, 6))
         tk.Button(bar, text="통합 설정 열기", font=FONT, cursor="hand2",
-                  command=lambda: self.app.open_window("settings")).pack(side="left")
+                  command=lambda: self.app.open_window("settings")).pack(side="left", padx=(0, 6))
+        tk.Button(bar, text="🔑 라이선스 · 정품 등록", font=FONT, cursor="hand2",
+                  command=lambda: hasattr(self.app, "open_license_window") and self.app.open_license_window()).pack(side="left")
         tk.Button(bar, text="닫기", font=FONT, width=9, cursor="hand2",
                   command=self.close).pack(side="right")
 
@@ -449,6 +451,7 @@ class HelpGuideWindow(Window):
             ("Ctrl+Alt+N / M / L", "새 바탕화면 포스트잇 / 빠른 메모(자동 저장) / 할 일 목록 창 바로 열기."),
             ("Ctrl+Alt+X (캡처·OCR)", "원하는 영역을 드래그 캡처하면 한글·영문 글자를 뽑아 클립보드에 바로 복사해 줘요."),
             ("Ctrl+Alt+P (뽀모도로)", "25분 집중 + 5분 휴식 타이머 시작·일시정지! 집중 중엔 펫이 조용히 팻말만 들고 응원해요."),
+            ("🔑 라이선스 · 정품 등록", "무료 체험 30회 후에는 트레이 메뉴 또는 아래 '라이선스 · 정품 등록'에서 이 PC 전용 키를 입력해 계속 사용할 수 있어요."),
         ])
         act = tk.Frame(f)
         act.pack(fill="x", pady=(10, 0))

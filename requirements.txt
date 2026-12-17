@@ -3,6 +3,7 @@ pystray>=0.19.5
 pillow>=10.0.0
 numpy>=1.26.0
 rapidocr>=3.0.0
+cryptography>=41.0.0
 
 # exe 빌드 시 필요 (python build.py):
 # pyinstaller>=6.0.0

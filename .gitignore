@@ -11,6 +11,10 @@ __pycache__/
 ad/stills/
 ad/bgm.wav
 
+# 라이선스 개인키 · 발급 로그 (절대 저장소에 올리지 않음!)
+keys/
+*.pem
+
 # 기타
 .claude/
 markdown_output/

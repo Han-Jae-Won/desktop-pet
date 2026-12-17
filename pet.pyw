@@ -46,6 +46,7 @@ import backup  # noqa: E402
 import desktop  # noqa: E402
 import extras as ex  # noqa: E402
 import fun  # noqa: E402
+import licensing  # noqa: E402
 import phrases as ph  # noqa: E402
 import productivity as prod  # noqa: E402
 import programs as pg  # noqa: E402
@@ -54,7 +55,8 @@ import theme  # noqa: E402
 
 from winapi import (HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, all_monitors,  # noqa: E402
                     enum_windows, fullscreen_monitor, idle_seconds, monitor_info, user32)
-from config import AWAY_SECONDS, BREAK_COUNTS_SECONDS, HEALTH, ROLE_TIP_SECONDS, season_now  # noqa: E402
+from config import (AWAY_SECONDS, BREAK_COUNTS_SECONDS, DEFAULT_SETTINGS, HEALTH,  # noqa: E402
+                    ROLE_TIP_SECONDS, SETTINGS_FILE, season_now)
 from art import (CROWN, CROWN_PAL, HEART, HEART_PAL, NOTE, NOTE_PAL, SPR_H, STAR, STAR_PAL,  # noqa: E402
                  SLOW_STEP, TICK, build_fx_images, grid_image, trim_char_cache)
 from toys import Ball  # noqa: E402
@@ -69,7 +71,9 @@ from app_pets import PetsMixin  # noqa: E402
 
 # ---------------------------------------------------------------- 앱 -------
 class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
-    def __init__(self):
+    def __init__(self, license_info=None):
+        self.license_info = license_info or licensing.evaluate_license(consume_run=False)
+        self._lic_win = None
         self.root = tk.Tk()
         self.root.withdraw()
         self.settings = self.load_settings()
@@ -188,12 +192,22 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.root.after(TICK, self.loop)
 
     def welcome(self):
+        lic = getattr(self, "license_info", None) or {}
+        trial_hint = ""
+        if lic.get("status") == "trial" and (lic.get("remaining") or 0) <= 5:
+            trial_hint = f"\n(무료 체험 {lic.get('remaining', 0)}회 남음 · 트레이 → 라이선스 등록)"
         if not self.settings.get("welcomed", False):
             self.open_window("welcome")
+            if trial_hint:
+                try:
+                    self.tray.notify(f"무료 체험이 {lic.get('remaining', 0)}회 남았어요.\n"
+                                     "트레이 메뉴 '라이선스'에서 정품 키를 등록할 수 있어요.", "데스크톱 펫")
+                except Exception:
+                    pass
             return
         try:
             self.tray.notify("펫을 클릭하면 대화(Ctrl+Alt+C), 오른쪽 클릭하면 메뉴예요.\n"
-                             "단축키는 Ctrl+Alt+K, 명령 팔레트는 Ctrl+Alt+Space!", "데스크톱 펫")
+                             "단축키는 Ctrl+Alt+K, 명령 팔레트는 Ctrl+Alt+Space!" + trial_hint, "데스크톱 펫")
         except Exception:
             pass
 
@@ -693,6 +707,12 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
                     pass
         self.chats.clear()
         self.ui_windows.clear()
+        if getattr(self, "_lic_win", None):
+            try:
+                self._lic_win.destroy()
+            except Exception:
+                pass
+            self._lic_win = None
         # 새 DesktopPets.exe 실행이 막히지 않도록 단일 실행 뮤텍스 해제
         release_mutex()
         self.root.after(500, self._sticky_only_watch)
@@ -757,9 +777,41 @@ class App(TrayMixin, FocusMixin, WorkMixin, ToolsMixin, FunMixin, PetsMixin):
         self.root.mainloop()
 
 
+def _read_ui_prefs():
+    s = dict(DEFAULT_SETTINGS)
+    try:
+        data = prod.load_json(SETTINGS_FILE, {})
+        if isinstance(data, dict):
+            for k in ("theme", "font_scale", "font_family"):
+                if isinstance(data.get(k), str):
+                    s[k] = data[k]
+    except Exception:
+        pass
+    return (theme.resolve_theme(s["theme"]),
+            theme.normalize_font_scale(s["font_scale"]),
+            theme.normalize_font_family(s["font_family"]))
+
+
 if __name__ == "__main__":
-    if already_running(wait=15 if RESTART_FLAG in sys.argv else 0):
+    is_restart = RESTART_FLAG in sys.argv
+    if already_running(wait=15 if is_restart else 0):
         user32.MessageBoxW(None, "데스크톱 펫이 이미 실행 중이에요.\n트레이 아이콘을 확인해 주세요.",
                            "데스크톱 펫", 0x40)
     else:
-        App().run()
+        restart_tok = os.environ.pop(licensing.RESTART_TOKEN_ENV, "")
+        skip_count = is_restart and licensing.verify_restart_token(restart_tok)
+        lic = licensing.evaluate_license(consume_run=not skip_count)
+        if not lic["allowed"]:
+            tm, fs, ff = _read_ui_prefs()
+            ok = licensing.show_license_dialog(
+                status_info=lic, blocking=True,
+                theme_mode=tm, font_scale=fs, font_family=ff,
+            )
+            if not ok:
+                release_mutex()
+                sys.exit(0)
+            lic = licensing.evaluate_license(consume_run=False)
+            if not lic["allowed"]:
+                release_mutex()
+                sys.exit(0)
+        App(license_info=lic).run()

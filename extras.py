@@ -599,6 +599,8 @@ def app_commands(app):
         ("⚡ 출근 세트 열기", "cmd:workset", "업무 시작 workset", False, app.open_workset),
         ("⚡ 그림 도움말 (쉬운 사용법)", "cmd:help", "도움말 가이드 그림 사용법 help", False,
          lambda: app.open_window("help")),
+        ("🔑 라이선스 정보 · 정품 등록", "cmd:license", "라이선스 정품 키 등록 체험 기기코드 license key", False,
+         lambda: hasattr(app, "open_license_window") and app.open_license_window()),
         ("⚡ 단축키 한눈에 보기", "cmd:shortcuts", "도움말 키보드 치트시트", False,
          lambda: app.open_window("shortcuts")),
         ("⚡ 단축키 지정 (커스터마이징)", "cmd:hotkeys", "단축키 변경 설정 키바인딩 hotkey", False,

@@ -5,6 +5,7 @@ import pystray
 
 import capture as cap
 import extras as ex
+import licensing
 import phrases as ph
 import productivity as prod
 import programs as pg
@@ -200,6 +201,7 @@ class TrayMixin:
                                  checked=lambda i: autostart_enabled()),
             )),
             pystray.MenuItem("도움말 (그림 가이드)...", act(lambda: self.open_window("help"))),
+            pystray.MenuItem(lambda i: self.license_menu_label(), act(self.open_license_window)),
             pystray.MenuItem("저작권 안내...", act(lambda: self.open_window("notice"))),
             pystray.MenuItem("종료 (포스트잇 유지)", act(lambda: self.quit(keep_stickies=True))),
             pystray.MenuItem("모두 종료 (포스트잇 포함)", act(lambda: self.quit(keep_stickies=False))),
@@ -242,6 +244,13 @@ class TrayMixin:
                 w.apply_theme()
         if getattr(self, "stickies", None):
             self.stickies.apply_theme()
+        lic_w = getattr(self, "_lic_win", None)
+        if lic_w is not None:
+            try:
+                if lic_w.winfo_exists():
+                    theme.apply_window(lic_w, self.theme_mode(), self.font_scale(), self.font_family())
+            except Exception:
+                pass
 
     def set_theme(self, mode):
         if mode not in theme.THEME_MODES:
@@ -490,3 +499,53 @@ class TrayMixin:
     def toggle_autostart(self):
         set_autostart(not autostart_enabled())
         self.tray.update_menu()
+
+    # ----- 라이선스 · 정품 등록
+    def license_menu_label(self):
+        info = getattr(self, "license_info", None) or {}
+        st = info.get("status")
+        if st == "licensed":
+            rem = info.get("remaining")
+            if rem is not None:
+                return f"라이선스: 정품 ({rem}회 남음)..."
+            return "라이선스: 정품 등록됨..."
+        if st == "trial":
+            rem = info.get("remaining", 0)
+            mx = info.get("max_runs", licensing.TRIAL_MAX_RUNS)
+            return f"라이선스: 무료 체험 ({rem}/{mx}회 남음) · 정품 등록..."
+        return "라이선스 정보 · 정품 등록..."
+
+    def open_license_window(self):
+        w = getattr(self, "_lic_win", None)
+        if w is not None:
+            try:
+                if w.winfo_exists():
+                    w.deiconify()
+                    w.lift()
+                    w.focus_force()
+                    return w
+            except Exception:
+                pass
+        info = licensing.evaluate_license(consume_run=False)
+        self.license_info = info
+        self._lic_win = licensing.show_license_dialog(
+            parent=self.root,
+            status_info=info,
+            blocking=False,
+            theme_mode=self.theme_mode(),
+            font_scale=self.font_scale(),
+            font_family=self.font_family(),
+            on_activated=self._on_license_activated,
+        )
+        return self._lic_win
+
+    def _on_license_activated(self, info):
+        self.license_info = info
+        self._lic_win = None
+        if getattr(self, "tray", None):
+            try:
+                self.tray.update_menu()
+            except Exception:
+                pass
+        if hasattr(self, "notify"):
+            self.notify("정품 라이선스가 등록되었어요! 감사합니다.")

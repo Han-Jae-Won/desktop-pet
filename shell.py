@@ -58,13 +58,15 @@ _env_lock = threading.Lock()     # exe 환경변수·DLL 디렉터리 일시 변
 
 def popen(args, **kw):
     """exe(PyInstaller)로 묶였을 때 우리 DLL 폴더·변수가 자식 프로그램에 섞이지 않게 실행."""
+    src_env = kw.pop("env", None)
+    base_env = os.environ if src_env is None else src_env
     base = getattr(sys, "_MEIPASS", None)
     if not base:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI"))}
+        env = {k: v for k, v in base_env.items() if not k.startswith(("_PYI", "_MEI"))}
         return subprocess.Popen(args, env=env, **kw)
     k32 = ctypes.windll.kernel32
     with _env_lock:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI"))}
+        env = {k: v for k, v in base_env.items() if not k.startswith(("_PYI", "_MEI"))}
         env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not p.startswith(base))
         k32.SetDllDirectoryW(None)
         try:

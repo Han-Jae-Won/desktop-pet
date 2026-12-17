@@ -97,8 +97,14 @@ def is_main_running():
 def relaunch():
     """앱을 새로 하나 띄움 (지금 것이 끝나면 이어서 시작). 실패하면 False."""
     import shell
+    env = os.environ.copy()
     try:
-        shell.popen(launch_command() + " " + RESTART_FLAG, close_fds=True)
+        import licensing
+        env[licensing.RESTART_TOKEN_ENV] = licensing.make_restart_token()
+    except Exception:
+        pass
+    try:
+        shell.popen(launch_command() + " " + RESTART_FLAG, close_fds=True, env=env)
         return True
     except OSError:
         return False
