@@ -33,11 +33,18 @@ class WorkMixin:
             self.after_memo_change()
 
     def memo_delete(self, i):
+        dead_memo = None
         dead_sid = None
         if 0 <= i < len(self.memos.items):
-            dead_sid = self.memos.items[i].get("sid")
-            self.trash = ("memo", dict(self.memos.items[i]), i)   # '되돌려줘'
+            dead_memo = self.memos.items[i]
+            dead_sid = dead_memo.get("sid")
+            self.trash = ("memo", dict(dead_memo), i)   # '되돌려줘'
         self.memos.delete(i)
+        if dead_memo is not None:
+            for ed in list(getattr(self, "_memo_editors", ())):
+                if getattr(ed, "memo", None) is dead_memo and ed.alive():
+                    ed._deleted = True
+                    ed.close()
         if dead_sid:
             cleaned = False
             for it in self.todos.find_by_memo_sid(dead_sid):
@@ -47,6 +54,23 @@ class WorkMixin:
                 self.todos.save()
                 self.after_todo_change()
         self.after_memo_change()
+
+    def memo_register_as_todo(self, memo):
+        """메모 내용을 할 일로 등록하고 원본 메모와 자동 연결 (메모 유지)."""
+        if not memo or not isinstance(memo.get("text"), str):
+            return None
+        first = next((ln.strip() for ln in memo["text"].splitlines() if ln.strip()), "")
+        if not first:
+            return None
+        it = self.todos.add(first[:120])
+        sid = self.memos.ensure_sid(memo)
+        self.todos.set_memo_sid(it["id"], sid)
+        p = self.pick_holder() if hasattr(self, "pick_holder") else None
+        if p:
+            p.say(f"메모를 할 일로 등록: {it['text'][:18]}", 80)
+        self.after_todo_change()
+        self.after_memo_change()
+        return it
 
     def undo_delete(self):
         """방금 지운 할 일·메모·알림을 되살림. 반환: 대답."""
@@ -294,6 +318,12 @@ class WorkMixin:
             it["star"] = (it.get("star", 0) + 1) % 4
             self.todos.save()
             self.after_todo_change()
+
+    def todo_toggle_tag(self, tid, tag):
+        it, _ = self.todos.toggle_tag(tid, tag)
+        if it:
+            self.after_todo_change()
+        return it
 
     def todo_set_due(self, tid, text):
         it = self.todos.get(tid)

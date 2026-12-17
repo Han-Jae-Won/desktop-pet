@@ -254,6 +254,7 @@ class StickyNoteWindow:
         self._save_job = None
         self._syncing_text = False
         self._editing_todo_id = None
+        self._todo_filter = ""
         self._build()
 
     def _theme_mode(self):
@@ -427,6 +428,10 @@ class StickyNoteWindow:
                                       bg=border, fg="#ffffff", activebackground=accent, activeforeground="#ffffff",
                                       cursor="hand2", padx=10, pady=3, command=on_add)
         self.todo_add_btn.pack(side="left", padx=(6, 0))
+
+        self.filter_bar = tk.Frame(self.body, bg=bg)
+        if self.rec["kind"] == "todo":
+            self.filter_bar.pack(fill="x", pady=(0, 6))
 
         self.list_wrap = tk.Frame(self.body, bg=bg)
         self.list_wrap.pack(fill="both", expand=True)
@@ -624,10 +629,97 @@ class StickyNoteWindow:
             self.app.todos.delete(tid)
             self.mgr.sync_todos()
 
+    def _set_todo_due(self, tid, text):
+        if hasattr(self.app, "todo_set_due"):
+            self.app.todo_set_due(tid, text)
+            return
+        it = self.app.todos.get(tid)
+        if not it:
+            return
+        s = (text or "").strip()
+        import re as _re
+        it["due"] = (s if _re.fullmatch(r"\d{4}-\d{2}-\d{2}", s) else prod.parse_due(s)) if s else None
+        it["warned"] = ""
+        self.app.todos.save()
+        self.mgr.sync_todos()
+
+    def _ask_todo_due(self, tid):
+        from tkinter import simpledialog, messagebox
+        import re as _re
+        it = self.app.todos.get(tid)
+        if not it:
+            return
+        raw = simpledialog.askstring(
+            "기한 지정", "기한을 적어 주세요 (비우면 해제)\n예: 오늘, 내일, 금요일, 다음주 월요일, 3일 후, 12/25",
+            initialvalue=it.get("due") or "", parent=self.win)
+        if raw is None:
+            return
+        s = raw.strip()
+        if s and not prod.parse_due(s) and not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            messagebox.showinfo("기한 지정", f"'{s}'를 날짜로 알아볼 수 없어요.", parent=self.win)
+            return
+        self._set_todo_due(tid, s)
+
+    def _todo_due_menu(self, widget, tid):
+        m = tk.Menu(self.win, tearoff=0)
+        for lbl, val in (("오늘", "오늘"), ("내일", "내일"), ("모레", "모레"),
+                         ("이번 주 금요일", "금요일"), ("다음 주 월요일", "다음주 월요일"), ("3일 후", "3일 후")):
+            m.add_command(label=f"📅 {lbl}", command=lambda v=val: self._set_todo_due(tid, v))
+        m.add_separator()
+        m.add_command(label="✎ 날짜 직접 입력...", command=lambda: self._ask_todo_due(tid))
+        m.add_command(label="✕ 기한 해제", command=lambda: self._set_todo_due(tid, ""))
+        try:
+            m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+        finally:
+            m.grab_release()
+
+    def _cycle_todo_star(self, tid):
+        if hasattr(self.app, "todo_star"):
+            self.app.todo_star(tid)
+            return
+        it = self.app.todos.get(tid)
+        if it:
+            it["star"] = (int(it.get("star", 0)) + 1) % 4
+            self.app.todos.save()
+            self.mgr.sync_todos()
+
+    def _toggle_todo_tag(self, tid, tag):
+        if hasattr(self.app, "todo_toggle_tag"):
+            self.app.todo_toggle_tag(tid, tag)
+            return
+        it, _ = self.app.todos.toggle_tag(tid, tag)
+        if it:
+            self.mgr.sync_todos()
+
+    def _ask_todo_tag(self, tid):
+        from tkinter import simpledialog
+        raw = simpledialog.askstring("중요 · 태그", "붙이거나 뗄 태그를 적어 주세요 (예: 중요, 업무, 긴급)", parent=self.win)
+        if raw and raw.strip():
+            self._toggle_todo_tag(tid, raw.strip())
+
+    def _todo_tag_menu(self, e, tid):
+        it = self.app.todos.get(tid)
+        cur = set(prod.TodoList.item_tags(it)) if it else set()
+        m = tk.Menu(self.win, tearoff=0)
+        for t in ("중요", "긴급", "업무", "개인"):
+            mark = "✓ " if t in cur else "   "
+            m.add_command(label=f"{mark}#{t}", command=lambda tag=t: self._toggle_todo_tag(tid, tag))
+        m.add_separator()
+        m.add_command(label="+ #태그 직접 입력...", command=lambda: self._ask_todo_tag(tid))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _set_todo_filter(self, key):
+        self._todo_filter = "" if self._todo_filter == key and key != "" else key
+        self._refresh_todo()
+
     def _todo_edit_menu(self, e, tid):
         m = tk.Menu(self.win, tearoff=0)
         m.add_command(label="✎ 포스트잇에서 바로 수정", command=lambda: self.start_edit_todo(tid))
         m.add_command(label="📅 마감일 · 중요도까지 수정...", command=lambda: self._open_todo_edit_dialog(tid))
+        m.add_command(label="🏷 #중요 태그 토글", command=lambda: self._toggle_todo_tag(tid, "중요"))
         m.add_separator()
         m.add_command(label="✕ 할 일 삭제", command=lambda: self._delete_todo_by_id(tid))
         try:
@@ -638,21 +730,54 @@ class StickyNoteWindow:
     def _refresh_todo(self):
         bg, bar_bg, border, fg, muted, accent = self._colors()
         f_body, _, f_small = self._fonts()
+        mini_f = (f_small[0], max(8, f_small[1] - 1))
+        mini_b = (f_small[0], max(8, f_small[1] - 1), "bold")
         f_done = (f_body[0], f_body[1], "overstrike")
         for c in self.todo_rows.winfo_children():
             c.destroy()
-        items = self.app.todos.sorted_items()
+        all_items = self.app.todos.sorted_items()
         pending_n = len(self.app.todos.pending())
-        done_n = len(items) - pending_n
+        done_n = len(all_items) - pending_n
         self.title_lbl.config(text=f"📌 오늘 할 일 ({pending_n})")
-        self.status_lbl.config(text=f"남음 {pending_n} · 완료 {done_n} · ✎ 수정 · 📝 메모 · 📋 복사 · ✕ 삭제")
+        self.status_lbl.config(text=f"남음 {pending_n} · 완료 {done_n} · ★중요(우클릭=#태그) · 📅기한 · 📝메모")
+
+        # 중요 · #태그 필터 칩 바
+        if hasattr(self, "filter_bar"):
+            self.filter_bar.configure(bg=bg)
+            for c in self.filter_bar.winfo_children():
+                c.destroy()
+            imp_n = sum(1 for it in all_items if prod.TodoList.is_important(it))
+            chips = [("", f"전체 {len(all_items)}"), ("important", f"⭐ 중요 {imp_n}")]
+            for tag, n in self.app.todos.tags(limit=5):
+                if tag != "중요":
+                    chips.append((f"#{tag}", f"#{tag} {n}"))
+            for key, lbl in chips:
+                active = self._todo_filter == key
+                tk.Button(
+                    self.filter_bar, text=lbl, font=mini_b if active else mini_f,
+                    relief="flat", bd=0, padx=6, pady=1, cursor="hand2",
+                    bg=border if active else bar_bg,
+                    fg="#ffffff" if active else fg,
+                    activebackground=accent, activeforeground="#ffffff",
+                    command=lambda k=key: self._set_todo_filter(k),
+                ).pack(side="left", padx=(0, 4))
+
+        if self._todo_filter == "important":
+            items = [it for it in all_items if prod.TodoList.is_important(it)]
+        elif self._todo_filter.startswith("#"):
+            want_tag = self._todo_filter[1:].casefold()
+            items = [it for it in all_items if any(t.casefold() == want_tag for t in prod.TodoList.item_tags(it))]
+        else:
+            items = all_items
+
         if not items:
-            lbl = tk.Label(self.todo_rows, text="할 일이 없어요.\n아래 칸에 적고 Enter!",
+            empty_msg = "선택한 태그/중요 조건에 맞는 할 일이 없어요." if self._todo_filter else "할 일이 없어요.\n아래 칸에 적고 Enter!"
+            lbl = tk.Label(self.todo_rows, text=empty_msg,
                            font=f_body, bg=bg, fg=muted, justify="left", anchor="w")
             lbl.pack(anchor="w", pady=10)
             lbl.bind("<Button-3>", self._popup_menu)
             return
-        wrap = max(110, int(self.rec.get("w", DEFAULT_W)) - 206)
+        wrap = max(110, int(self.rec.get("w", DEFAULT_W)) - 220)
         for it in items:
             row = tk.Frame(self.todo_rows, bg=bg, pady=3)
             row.pack(fill="x")
@@ -675,10 +800,8 @@ class StickyNoteWindow:
                 e.select_range(0, "end")
                 continue
             var = tk.BooleanVar(value=bool(it["done"]))
-            star = "★" * int(it.get("star") or 0)
-            due_txt, _ = prod.due_label(it.get("due"))
-            suffix = " ".join(x for x in (star, due_txt) if x)
-            label = it["text"] + (f"  [{suffix}]" if suffix else "")
+            star = int(it.get("star") or 0)
+            due_txt, due_col = prod.due_label(it.get("due"))
             dbtn = tk.Button(
                 row, text="✕", font=f_small, relief="flat", bd=0, padx=4, pady=1, cursor="hand2",
                 bg=bar_bg, fg="#c62828", activebackground="#c62828", activeforeground="#ffffff",
@@ -709,11 +832,30 @@ class StickyNoteWindow:
                 activebackground=accent, activeforeground="#ffffff",
                 command=lambda tid=it["id"]: self._open_todo_memo(tid),
             )
-            mbtn.pack(side="right", padx=(4, 2))
+            mbtn.pack(side="right", padx=(2, 2))
             mbtn.bind("<Button-3>", lambda e, tid=it["id"]: self._todo_memo_menu(e, tid))
             mbtn.bind("<MouseWheel>", self._on_wheel)
+            due_btn = tk.Button(
+                row, text=due_txt or "📅", font=mini_b if due_txt else f_small,
+                relief="flat", bd=0, padx=4, pady=1, cursor="hand2",
+                bg="#ffffff" if due_txt else bar_bg,
+                fg=due_col or muted, activebackground=accent, activeforeground="#ffffff",
+            )
+            due_btn.configure(command=lambda tid=it["id"], b=due_btn: self._todo_due_menu(b, tid))
+            due_btn.pack(side="right", padx=(2, 2))
+            due_btn.bind("<MouseWheel>", self._on_wheel)
+            sbtn = tk.Button(
+                row, text="★" * star if star else "☆", font=mini_b if star else f_small,
+                relief="flat", bd=0, padx=4, pady=1, cursor="hand2",
+                bg=bar_bg, fg="#d97706" if star else muted,
+                activebackground=border, activeforeground="#ffffff",
+                command=lambda tid=it["id"]: self._cycle_todo_star(tid),
+            )
+            sbtn.pack(side="right", padx=(2, 2))
+            sbtn.bind("<Button-3>", lambda e, tid=it["id"]: self._todo_tag_menu(e, tid))
+            sbtn.bind("<MouseWheel>", self._on_wheel)
             cb = tk.Checkbutton(
-                row, text=label, variable=var,
+                row, text=it["text"], variable=var,
                 font=f_done if it["done"] else f_body,
                 bg=bg, fg=muted if it["done"] else fg,
                 activebackground=bg, activeforeground=fg,
@@ -1118,6 +1260,38 @@ class StickyNoteWindow:
             self._flush_memo_edit()
         self.mgr.detach(self.rec["id"])
 
+    def _register_memo_as_todo(self):
+        if self.rec["kind"] != "memo":
+            return
+        self._flush_memo_edit()
+        memo = self._memo_obj()
+        if not memo:
+            return
+        if hasattr(self.app, "memo_register_as_todo"):
+            todo = self.app.memo_register_as_todo(memo)
+        else:
+            first = next((ln.strip() for ln in memo["text"].splitlines() if ln.strip()), "")
+            todo = self.app.todos.add(first[:120]) if first else None
+            if todo:
+                sid = ensure_memo_id(memo)
+                self.app.memos.save()
+                self.app.todos.set_memo_sid(todo["id"], sid)
+                self.mgr.sync_todos()
+                self.mgr.sync_memos()
+        if todo:
+            self._flash_status(f"✓ 할 일로 등록·연결했어요!")
+
+    def _delete_this_memo(self):
+        if self.rec["kind"] != "memo":
+            return
+        memo = self._memo_obj()
+        if not memo:
+            self.mgr.detach(self.rec["id"])
+            return
+        idx = self.app.memos.index(memo)
+        if idx >= 0:
+            self._delete_memo_at(idx)
+
     def bring_to_front(self):
         if not self.alive():
             return
@@ -1219,6 +1393,10 @@ class StickyNoteWindow:
             m.add_command(label="메모 목록 창 열기...", command=lambda: self.app.open_window("memos"))
         m.add_command(label="📖 그림 도움말...", command=lambda: self.app.open_window("help"))
         m.add_separator()
+        if self.rec["kind"] == "memo":
+            m.add_command(label="✅ 이 메모를 할 일로 등록 (연결)", command=self._register_memo_as_todo)
+            m.add_command(label="🗑 메모 영구 삭제 (수정창·포스트잇 함께 삭제)", command=self._delete_this_memo)
+            m.add_separator()
         m.add_command(label="바탕화면에서 떼기 (내용 유지)", command=self.detach)
         if getattr(self.app, "sticky_only", False):
             m.add_separator()

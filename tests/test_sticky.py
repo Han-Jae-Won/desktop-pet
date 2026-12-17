@@ -510,6 +510,78 @@ class StickyNotesTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_memo_edit_delete_register_todo_and_todo_due_tags(self):
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                app = _make_dummy_app(root, tmp)
+                # app_work 연동 헬퍼 바인딩
+                def memo_delete(i):
+                    dead = app.memos.items[i] if 0 <= i < len(app.memos.items) else None
+                    dead_sid = dead.get("sid") if dead else None
+                    app.memos.delete(i)
+                    if dead is not None:
+                        for ed in list(getattr(app, "_memo_editors", ())):
+                            if getattr(ed, "memo", None) is dead and ed.alive():
+                                ed._deleted = True
+                                ed.close()
+                    if dead_sid:
+                        for it in app.todos.find_by_memo_sid(dead_sid):
+                            it["memo_sid"] = None
+                        app.stickies.sync_todos()
+                    app.stickies.sync_memos()
+
+                app.memo_delete = memo_delete
+                app.stickies.start()
+
+                # 1) 메모 생성 -> 포스트잇 붙이기 -> 메모 수정 창에서 '할 일로 등록'
+                w_m = app.stickies.create_memo_sticky("거래처 계약서 검토\n세부 조항 확인", color="blue")
+                memo = app.memos.items[0]
+                ed = prod.MemoEditWindow(app, memo)
+                self.assertTrue(ed.alive())
+                todo = ed.register_as_todo()
+                self.assertIsNotNone(todo)
+                self.assertEqual(todo["text"], "거래처 계약서 검토")
+                self.assertEqual(todo["memo_sid"], memo["sid"])
+
+                # 2) 메모 수정 창에서 '삭제' -> 수정 창 닫힘 + 포스트잇 함께 닫힘 + 할 일 연결 정리
+                self.assertTrue(ed.delete_memo(confirm=False))
+                self.assertFalse(ed.alive())
+                self.assertFalse(w_m.alive())
+                self.assertEqual(len(app.memos.items), 0)
+                self.assertIsNone(app.todos.get(todo["id"])["memo_sid"])
+
+                # 3) 포스트잇에서 삭제해도 열려 있던 메모 수정 창이 함께 닫힘
+                w_m2 = app.stickies.create_memo_sticky("임시 메모", color="pink")
+                ed2 = prod.MemoEditWindow(app, app.memos.items[0])
+                w_m2._delete_this_memo()
+                self.assertFalse(w_m2.alive())
+                self.assertFalse(ed2.alive())
+
+                # 4) 할 일 기한 지정 & 중요/태그 지정 및 필터
+                w_todo = app.stickies.windows["todo"]
+                tid = todo["id"]
+                w_todo._set_todo_due(tid, "내일")
+                self.assertIsNotNone(app.todos.get(tid)["due"])
+                w_todo._toggle_todo_tag(tid, "중요")
+                self.assertTrue(prod.TodoList.is_important(app.todos.get(tid)))
+                self.assertIn("#중요", app.todos.get(tid)["text"])
+                w_todo._toggle_todo_tag(tid, "업무")
+                self.assertIn("업무", prod.TodoList.item_tags(app.todos.get(tid)))
+
+                app.todo_add("일반 할 일")
+                w_todo._set_todo_filter("important")
+                self.assertEqual(w_todo._todo_filter, "important")
+                w_todo._set_todo_filter("#업무")
+                self.assertEqual(w_todo._todo_filter, "#업무")
+                w_todo._set_todo_filter("")
+                self.assertEqual(w_todo._todo_filter, "")
+
+                app.stickies.close_all()
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

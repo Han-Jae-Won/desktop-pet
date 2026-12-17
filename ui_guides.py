@@ -417,9 +417,9 @@ class HelpGuideWindow(Window):
     def _build_tab_sticky(self):
         f = self._make_tab("📌 포스트잇 · 할 일/메모", self._draw_sticky_diagram)
         self._add_steps(f, [
-            ("① 상단 툴바", "+ 새 포스트잇 · 📋 전체 복사 · ● 5가지 색상 · 🔒 잠금(가리기) · 📌 항상 위 · — 접기 · ✕ 떼기"),
-            ("② 📝 메모 연결 아이콘", "할 일 옆 📝 클릭 = 연결된 메모 열기(없으면 새 메모 자동 생성·연결)! 우클릭 = 기존 메모 연결·해제."),
-            ("③ ✎ 수정 · 📋 복사 · ✕ 삭제", "포스트잇 안에서 바로 할 일을 인라인 수정하고, 클릭 한 번으로 클립보드 복사·삭제까지 해요."),
+            ("① 기한 · 중요 · #태그", "할 일 옆 ☆/★(우클릭=#중요·#업무 태그), 📅(오늘/내일/금요일 등 기한)로 지정하고 상단 칩으로 바로 필터링해요."),
+            ("② 📝 할 일↔메모 연결", "할 일의 📝 클릭 = 연결된 메모 열기(없으면 자동 생성·연결)! 메모 수정 창에서도 '✅ 할 일로 등록'으로 바로 연결돼요."),
+            ("③ 수정 · 복사 · 연동 삭제", "✎ 인라인 수정, 📋 클립보드 복사, ✕ 삭제! 메모 수정 창에서 '🗑 삭제'하면 바탕화면 포스트잇에서도 즉시 함께 사라져요."),
             ("④ 펫을 종료해도 유지", "트레이 '종료 (포스트잇 유지)'를 눌러도 포스트잇은 바탕화면에 남아 계속 쓸 수 있어요."),
         ])
         act = tk.Frame(f)
@@ -509,50 +509,68 @@ class HelpGuideWindow(Window):
 
     def _draw_sticky_diagram(self, c, p, fam):
         f_b, f_s = (fam, 10, "bold"), (fam, 9)
-        # 왼쪽: 노란 오늘 할 일 포스트잇
-        c.create_rectangle(24, 18, 322, 232, fill="#fff6c2", outline="#c99700", width=3)
-        c.create_rectangle(24, 18, 322, 50, fill="#ffdf6b", outline="#c99700", width=2)
-        c.create_text(36, 34, text="📌 오늘 할 일 (2)", font=f_b, fill="#1a1608", anchor="w")
-        c.create_text(312, 34, text="+ 📋 ● 🔓 📌 — ✕", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="e")
-        # 제어 바
-        c.create_rectangle(32, 56, 314, 78, fill="#fff0a6", outline="")
-        c.create_text(40, 67, text="모니터 [1] [2]", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="w")
-        c.create_text(308, 67, text="◫ 좌우▾  ⬓ 상하▾  ⊞", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="e")
-        # 할 일 항목 1 (연결 강조)
-        c.create_text(36, 104, text="☑ 주간 회의 자료 정리", font=f_s, fill="#5c4b0c", anchor="w")
-        c.create_rectangle(216, 93, 240, 115, fill="#c99700", outline="")
-        c.create_text(228, 104, text="📝", font=(fam, 8), fill="#ffffff")
-        c.create_text(280, 104, text="✎  📋  ✕", font=(fam, 8, "bold"), fill="#5c4b0c")
+        # 왼쪽: 노란 오늘 할 일 포스트잇 (기한·중요·#태그 필터 포함)
+        c.create_rectangle(20, 14, 336, 236, fill="#fff6c2", outline="#c99700", width=3)
+        c.create_rectangle(20, 14, 336, 44, fill="#ffdf6b", outline="#c99700", width=2)
+        c.create_text(30, 29, text="📌 오늘 할 일 (2)", font=f_b, fill="#1a1608", anchor="w")
+        c.create_text(328, 29, text="+ 📋 ● 🔓 📌 — ✕", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="e")
+        # 모니터/분할 바
+        c.create_rectangle(26, 48, 330, 68, fill="#fff0a6", outline="")
+        c.create_text(32, 58, text="모니터 [1][2]", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="w")
+        c.create_text(324, 58, text="◫좌우▾  ⬓상하▾  ⊞2×2", font=(fam, 8, "bold"), fill="#5c4b0c", anchor="e")
+        # 중요 / #태그 필터 칩 바
+        c.create_rectangle(28, 73, 76, 91, fill="#c99700", outline="")
+        c.create_text(52, 82, text="전체 2", font=(fam, 8, "bold"), fill="#ffffff")
+        c.create_rectangle(82, 73, 148, 91, fill="#ffdf6b", outline="#c99700")
+        c.create_text(115, 82, text="⭐ 중요 1", font=(fam, 8, "bold"), fill="#1a1608")
+        c.create_rectangle(154, 73, 212, 91, fill="#ffdf6b", outline="#c99700")
+        c.create_text(183, 82, text="#업무 1", font=(fam, 8, "bold"), fill="#1a1608")
+        # 할 일 항목 1 (중요★ + 오늘 기한 + 메모 연결)
+        c.create_text(28, 114, text="☐ 견적서 #업무", font=f_b, fill="#1a1608", anchor="w")
+        c.create_text(152, 114, text="★", font=(fam, 9, "bold"), fill="#d97706")
+        c.create_rectangle(164, 104, 198, 124, fill="#ffffff", outline="#c62828")
+        c.create_text(181, 114, text="오늘", font=(fam, 8, "bold"), fill="#c62828")
+        c.create_rectangle(204, 104, 226, 124, fill="#c99700", outline="")
+        c.create_text(215, 114, text="📝", font=(fam, 8), fill="#ffffff")
+        c.create_text(282, 114, text="✎  📋  ✕", font=(fam, 8, "bold"), fill="#5c4b0c")
         # 할 일 항목 2
-        c.create_text(36, 138, text="☐ 견적서 회신하기", font=f_b, fill="#1a1608", anchor="w")
-        c.create_rectangle(216, 127, 240, 149, fill="#ffdf6b", outline="#c99700")
-        c.create_text(228, 138, text="📝", font=(fam, 8), fill="#5c4b0c")
-        c.create_text(280, 138, text="✎  📋  ✕", font=(fam, 8, "bold"), fill="#5c4b0c")
+        c.create_text(28, 148, text="☑ 회의 정리", font=f_s, fill="#5c4b0c", anchor="w")
+        c.create_text(152, 148, text="☆", font=(fam, 9), fill="#5c4b0c")
+        c.create_rectangle(164, 138, 198, 158, fill="#ffdf6b", outline="#c99700")
+        c.create_text(181, 148, text="📅", font=(fam, 8), fill="#5c4b0c")
+        c.create_rectangle(204, 138, 226, 158, fill="#ffdf6b", outline="#c99700")
+        c.create_text(215, 148, text="📝", font=(fam, 8), fill="#5c4b0c")
+        c.create_text(282, 148, text="✎  📋  ✕", font=(fam, 8, "bold"), fill="#5c4b0c")
         # 하단 입력 칸
-        c.create_rectangle(36, 184, 256, 210, fill="#ffffff", outline="#c99700")
-        c.create_text(44, 197, text="새 할 일 적고 Enter", font=(fam, 8), fill="#777777", anchor="w")
-        c.create_rectangle(262, 184, 310, 210, fill="#c99700", outline="")
-        c.create_text(286, 197, text="추가", font=(fam, 8, "bold"), fill="#ffffff")
+        c.create_rectangle(28, 192, 266, 218, fill="#ffffff", outline="#c99700")
+        c.create_text(36, 205, text="새 할 일 #중요 적고 Enter", font=(fam, 8), fill="#777777", anchor="w")
+        c.create_rectangle(272, 192, 326, 218, fill="#c99700", outline="")
+        c.create_text(299, 205, text="추가", font=(fam, 8, "bold"), fill="#ffffff")
 
         # 중앙 연결 화살표
-        c.create_line(326, 106, 394, 106, arrow="both", fill=p["accent"], width=3)
-        c.create_text(360, 82, text="② 📝 클릭\n메모 연결!", font=f_b, fill=p["accent"], justify="center")
+        c.create_line(340, 114, 398, 114, arrow="both", fill=p["accent"], width=3)
+        c.create_text(369, 86, text="② 연결\n📝 ↔ ✅", font=f_b, fill=p["accent"], justify="center")
 
-        # 오른쪽: 초록 메모 포스트잇
-        c.create_rectangle(398, 18, 676, 232, fill="#dcf8e4", outline="#1e8e48", width=3)
-        c.create_rectangle(398, 18, 676, 50, fill="#9be7b0", outline="#1e8e48", width=2)
-        c.create_text(410, 34, text="📝 메모 (2)", font=f_b, fill="#0d2415", anchor="w")
-        c.create_text(666, 34, text="+ 📋 ● 🔓 📌 — ✕", font=(fam, 8, "bold"), fill="#2d5c3c", anchor="e")
-        # 메모 카드 1 (할 일 연결 배지 포함)
-        c.create_rectangle(412, 64, 662, 134, fill="#ffffff", outline="#9be7b0", width=2)
-        c.create_rectangle(418, 70, 656, 90, fill="#9be7b0", outline="")
-        c.create_text(424, 80, text="🔗 할 일: 주간 회의 자료 정리", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
-        c.create_text(422, 112, text="• 발표 순서 1~3번 정리\n• 매출 표 첨부", font=(fam, 8), fill="#1a1a1a", anchor="w")
-        # 메모 카드 2
-        c.create_rectangle(412, 144, 662, 194, fill="#ffffff", outline="#9be7b0", width=2)
-        c.create_text(422, 169, text="장보기: 우유, 달걀, 커피 원두", font=(fam, 8), fill="#1a1a1a", anchor="w")
-        c.create_text(648, 169, text="📋 📌 ✕", font=(fam, 8), fill="#2d5c3c", anchor="e")
-        c.create_text(412, 214, text="✓ 입력하면 자동 저장 · 펫 종료해도 유지", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
+        # 오른쪽: 초록 메모 포스트잇 + 메모 수정창 기능 요약
+        c.create_rectangle(402, 14, 680, 236, fill="#dcf8e4", outline="#1e8e48", width=3)
+        c.create_rectangle(402, 14, 680, 44, fill="#9be7b0", outline="#1e8e48", width=2)
+        c.create_text(414, 29, text="📝 메모 · 수정 창 연동", font=f_b, fill="#0d2415", anchor="w")
+        c.create_text(670, 29, text="+ 📋 ● 🔓 📌 — ✕", font=(fam, 8, "bold"), fill="#2d5c3c", anchor="e")
+        # 메모 카드 1 (할 일 연결 배지)
+        c.create_rectangle(414, 56, 668, 132, fill="#ffffff", outline="#9be7b0", width=2)
+        c.create_rectangle(420, 62, 662, 82, fill="#9be7b0", outline="")
+        c.create_text(426, 72, text="🔗 할 일: 견적서 #업무", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
+        c.create_text(424, 106, text="• 단가표 첨부 및 최종 확인\n• 클릭하면 메모 수정 창 열림", font=(fam, 8), fill="#1a1a1a", anchor="w")
+        # 메모 수정 창 액션 버튼 안내 박스
+        c.create_rectangle(414, 142, 668, 202, fill="#ffffff", outline="#1e8e48", width=2)
+        c.create_text(424, 156, text="메모 수정 창 하단 버튼:", font=(fam, 8, "bold"), fill="#0d2415", anchor="w")
+        c.create_rectangle(424, 168, 520, 192, fill="#fff4e0", outline="#c99700")
+        c.create_text(472, 180, text="✅ 할 일로 등록", font=(fam, 8, "bold"), fill="#8a4b00")
+        c.create_rectangle(526, 168, 594, 192, fill="#ffe4e6", outline="#c62828")
+        c.create_text(560, 180, text="🗑 삭제", font=(fam, 8, "bold"), fill="#c62828")
+        c.create_rectangle(600, 168, 660, 192, fill="#e8f0fe", outline="#1d6fd6")
+        c.create_text(630, 180, text="📋 복사", font=(fam, 8, "bold"), fill="#1a4f8a")
+        c.create_text(414, 220, text="✓ 삭제 시 수정창·포스트잇 즉시 동기화", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
 
     def _draw_split_diagram(self, c, p, fam):
         f_b, f_s = (fam, 10, "bold"), (fam, 9)
