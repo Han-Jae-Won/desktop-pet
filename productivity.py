@@ -1913,7 +1913,7 @@ class MemoInput(Window):
                   command=self.save_now).pack(side="right")
         tk.Button(bar, text="📋 복사", font=FONT, cursor="hand2", padx=8,
                   command=self.copy_now).pack(side="right", padx=(0, 6))
-        self._default_hint = "입력하면 자동 저장돼요 · Enter 줄바꿈 · Shift+Enter 저장 후 닫기 · Esc 닫기"
+        self._default_hint = "다른 곳을 클릭하면 자동 저장돼요 · Enter 줄바꿈 · Shift+Enter 저장 후 닫기 · Esc 닫기"
         self.hint_lbl = tk.Label(body, text=self._default_hint, font=SMALL, fg="#777777")
         self.hint_lbl.pack(side="bottom", anchor="w", pady=(6, 0))
         tbox = tk.Frame(body)
@@ -1925,8 +1925,7 @@ class MemoInput(Window):
         self.text.pack(side="left", fill="both", expand=True)
         sb.config(command=self.text.yview)
         self.text.bind("<Return>", self.on_enter)
-        self.text.bind("<KeyRelease>", self._schedule_autosave)
-        self.text.bind("<FocusOut>", lambda e: self.autosave())
+        self.text.bind("<FocusOut>", lambda e: self.autosave())   # 타이핑 중엔 저장 안 함: 포커스가 벗어날 때 저장
         self.text.focus_set()
 
     def _schedule_autosave(self, _e=None):
@@ -1997,6 +1996,7 @@ class MemoInput(Window):
 class MemoEditWindow(Window):
     """메모 목록에서 메모를 클릭하면 열리는 수정 창 (메모마다 하나)."""
     title = "메모 수정"
+    topmost = True                               # 바탕화면 포스트잇(항상 위 고정 포함) 뒤로 숨지 않게
 
     def __init__(self, app, memo):
         self.memo = memo
@@ -2018,7 +2018,7 @@ class MemoEditWindow(Window):
         body.pack(fill="both", expand=True)
         bar = tk.Frame(body)                     # 창을 줄여도 버튼이 남게 먼저 배치
         bar.pack(side="bottom", fill="x", pady=(8, 0))
-        self.hint_lbl = tk.Label(bar, text="입력하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기", font=SMALL,
+        self.hint_lbl = tk.Label(bar, text="다른 곳을 클릭하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기", font=SMALL,
                                  fg="#777777")
         self.hint_lbl.pack(side="left")
         tk.Button(bar, text="닫기", font=FONT, width=6, command=self.close_if_safe).pack(side="right")
@@ -2039,8 +2039,7 @@ class MemoEditWindow(Window):
         self.text.mark_set("insert", "end-1c")
         self.text.see("insert")
         self.text.bind("<Return>", self.on_enter)
-        self.text.bind("<KeyRelease>", self._schedule_autosave)
-        self.text.bind("<FocusOut>", lambda e: self.autosave())
+        self.text.bind("<FocusOut>", lambda e: self.autosave())   # 타이핑 중엔 저장 안 함: 포커스가 벗어날 때 저장
 
     def _schedule_autosave(self, _e=None):
         if self._deleted:
@@ -2139,7 +2138,7 @@ class MemoEditWindow(Window):
         self.win.clipboard_append(txt)
         self.hint_lbl.config(text="✓ 클립보드에 복사했어요!")
         self.win.after(1800, lambda: self.alive() and self.hint_lbl.config(
-            text="입력하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기"))
+            text="다른 곳을 클릭하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기"))
 
     def content(self):
         return self.text.get("1.0", "end").strip()

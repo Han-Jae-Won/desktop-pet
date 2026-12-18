@@ -454,7 +454,7 @@ class StickyNoteWindow:
         self.text = tk.Text(self.body, font=f_body, bg=bg, fg=fg, insertbackground=fg,
                             relief="flat", bd=0, wrap="word", undo=True, spacing1=3, spacing3=4)
         self.text.pack(fill="both", expand=True)
-        self.text.bind("<KeyRelease>", self._on_memo_key)
+        # 타이핑마다 저장·동기화하면 메모 창이 계속 갱신되므로, 포커스가 벗어날 때(또는 닫을 때)만 저장
         self.text.bind("<FocusOut>", lambda e: self._flush_memo_edit())
         self.text.bind("<Button-3>", self._popup_menu)
 
@@ -976,23 +976,17 @@ class StickyNoteWindow:
             self.status_lbl.config(text=f"{when} · 자동 저장", cursor="")
             self.status_lbl.unbind("<Button-1>")
         cur = self.text.get("1.0", "end-1c")
-        if cur != memo["text"]:
+        try:
+            typing = self.win.focus_get() is self.text
+        except (KeyError, tk.TclError):
+            typing = False
+        if cur != memo["text"] and not typing:     # 입력 중(아직 저장 전)인 내용은 덮어쓰지 않음
             self._syncing_text = True
             try:
                 self.text.delete("1.0", "end")
                 self.text.insert("1.0", memo["text"])
             finally:
                 self._syncing_text = False
-
-    def _on_memo_key(self, _e=None):
-        if self._syncing_text:
-            return
-        if self._save_job:
-            try:
-                self.win.after_cancel(self._save_job)
-            except tk.TclError:
-                pass
-        self._save_job = self.win.after(400, self._flush_memo_edit)
 
     def _flush_memo_edit(self):
         if self._save_job:
@@ -1118,11 +1112,13 @@ class StickyNoteWindow:
         nx, ny, nw, nh = compute_move_to_monitor(self.rec, idx, mons)
         self.rec["x"], self.rec["y"], self.rec["w"], self.rec["h"] = nx, ny, nw, nh
         self.mgr.save()
+        if self.rec["kind"] == "memo":
+            self.mgr.set_memo_monitor(idx)        # 이후 새로 여는 메모 포스트잇도 이 모니터에서 열림
         self._apply_geometry()
         self._rebuild_ctrl_bar()
         if self.rec["kind"] in ("todo", "memo_board"):
             self.refresh_content()
-        _place_z_order(self.win, self.rec.get("topmost", False))
+        _place_z_order(self.win, self.rec.get("topmost", False), lift=True)
 
     def split_current_monitor(self, mode):
         """현재 이 포스트잇이 있는 모니터에서 2분할(좌우/상하) 또는 4분할 배치."""
@@ -1454,8 +1450,28 @@ class StickyManager:
         h = min(int(sh * 0.68), max(int(round(bh * s)), 340))
         return w, h
 
+    def set_memo_monitor(self, idx):
+        """개별 메모 포스트잇을 새로 열 때 쓸 모니터 순번(0-based) 기억."""
+        settings = getattr(self.app, "settings", None)
+        if isinstance(settings, dict) and settings.get("sticky_memo_monitor") != idx:
+            settings["sticky_memo_monitor"] = int(idx)
+            try:
+                self.app.save_settings()
+            except Exception:
+                pass
+
+    def _memo_work_area(self):
+        """메모 포스트잇이 열릴 모니터 작업 영역 (마지막으로 이동 버튼으로 고른 모니터, 없으면 주 모니터)."""
+        settings = getattr(self.app, "settings", None)
+        idx = settings.get("sticky_memo_monitor", -1) if isinstance(settings, dict) else -1
+        if isinstance(idx, int) and idx >= 0:
+            mons = get_monitors()
+            if idx < len(mons):
+                return tuple(mons[idx][1])
+        return self._primary_work_area()
+
     def _default_pos(self, index=0, kind="todo"):
-        l, t, r, b = self._primary_work_area()
+        l, t, r, b = self._memo_work_area() if kind == "memo" else self._primary_work_area()
         w, h = self.default_size(kind)
         gap = max(18, int(round(20 * self.ui_scale())))
         per_col = max(1, (b - t - gap) // (h + gap))

@@ -99,6 +99,7 @@ DEFAULT_SETTINGS = {"hide_fullscreen": True,   # 전체 화면 창이 있는 모
                     "font_scale": "large",     # 출력 글자 크기: normal / large / xlarge
                     "font_family": "auto",     # 출력 폰트: auto(선명한 고딕) / Malgun Gothic / Noto Sans KR
                     "sticky_on": True,         # 시작할 때 PC 바탕화면 포스트잇(할 일·메모 연동) 보이기
+                    "sticky_memo_monitor": -1, # 새 메모 포스트잇을 열 모니터 순번 (-1 = 주 모니터)
                     "pet_alpha": 100,          # 펫 투명도 (50~100%)
                     "welcomed": False}         # 첫 실행 가이드 표시 여부
 REMINDERS_FILE = os.path.join(os.path.dirname(SAVE_FILE), "reminders.json")

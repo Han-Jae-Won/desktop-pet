@@ -1,6 +1,8 @@
-# PyInstaller 빌드 결과 (python build.py 로 다시 만듦)
+# PyInstaller 빌드 결과 (python build.py / tools/build_keygen.py 로 다시 만듦)
 build/
+build_seller/
 dist/
+dist_seller/
 *.spec
 
 # 파이썬

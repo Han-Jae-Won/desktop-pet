@@ -214,6 +214,57 @@ class TestLicensing(unittest.TestCase):
         self.assertTrue(ok, f"내장 공개키 검증 실패: {info}")
         self.assertEqual(info["buyer"], "자체검증")
 
+    def test_keygen_gui_logic_and_smoke(self):
+        tools_dir = os.path.join(ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import keygen_gui
+
+        priv, pub_b64 = _gen_keypair()
+        pem = priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        mid = "DP-1A2B-3C4D-5E6F-7890"
+        with tempfile.TemporaryDirectory() as td:
+            priv_path = os.path.join(td, "license_private.pem")
+            with open(priv_path, "wb") as f:
+                f.write(pem)
+            log_path = os.path.join(td, "issued_log.csv")
+
+            key_str, payload, out_csv = keygen_gui.issue_license(
+                priv_path=priv_path, mid=mid, buyer="김테스트", plan="pro",
+                exp="2028-12-31", max_runs=0, log_path=log_path,
+            )
+            self.assertEqual(out_csv, log_path)
+            ok, info = licensing.verify_license_key(
+                key_str, cur_mid=mid, pub_b64=pub_b64, today=dt.date(2026, 12, 18),
+            )
+            self.assertTrue(ok)
+            self.assertEqual(info["buyer"], "김테스트")
+
+            rows = keygen_gui.load_issued_log(log_path)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["mid"], mid)
+            self.assertEqual(rows[0]["key"], key_str)
+
+            msg = keygen_gui.format_buyer_message(key_str, mid, "김테스트", "2028-12-31", 0)
+            self.assertIn(key_str, msg)
+            self.assertIn("김테스트님", msg)
+
+            # 잘못된 기기 코드 형식 거부
+            with self.assertRaises(ValueError):
+                keygen_gui.issue_license(priv_path=priv_path, mid="INVALID-MID", log_path=log_path)
+
+        # GUI 위젯 빌드 스모크 테스트
+        app = keygen_gui.KeygenApp()
+        try:
+            app.root.update_idletasks()
+            self.assertEqual(app.nb.index("end"), 3)
+        finally:
+            app.root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()
