@@ -355,7 +355,7 @@ class HelpGuideWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(760, 620)
+        w.minsize(760, 720)
         outer = tk.Frame(w, padx=16, pady=12)
         outer.pack(fill="both", expand=True)
 
@@ -410,6 +410,7 @@ class HelpGuideWindow(Window):
             ("② 펫 오른쪽 클릭", "할 일·메모·포스트잇·집중 타이머·이름 바꾸기 등 빠른 메뉴가 바로 떠요."),
             ("③ 바탕화면 더블클릭", "바탕화면 빈 곳을 두 번 클릭하면 펫들이 제자리에 얼음(정지)! 다시 두 번 클릭하면 움직여요."),
             ("④ 메모 챗봇 자동 저장", "메모 담당 펫에게 아무 내용이나 적고 Enter를 누르면 묻지 않고 바로 메모·포스트잇에 자동 저장돼요."),
+            ("⑤ 여러 모니터 산책", "모니터가 여러 대면 펫이 옆 화면으로 걸어서 건너가요. 옆 모니터 바닥이 조금 높으면 폴짝 점프해서 넘어가요."),
         ])
         act = tk.Frame(f)
         act.pack(fill="x", pady=(10, 0))
@@ -422,7 +423,8 @@ class HelpGuideWindow(Window):
             ("① 기한 · 중요 · #태그", "할 일 옆 ☆/★(우클릭=#중요·#업무 태그), 📅(오늘/내일/금요일 등 기한)로 지정하고 상단 칩으로 바로 필터링해요."),
             ("② 📝 할 일↔메모 연결", "할 일의 📝 클릭 = 연결된 메모 열기(없으면 자동 생성·연결)! 메모 수정 창에서도 '✅ 할 일로 등록'으로 바로 연결돼요."),
             ("③ 수정 · 복사 · 연동 삭제", "✎ 인라인 수정, 📋 클립보드 복사, ✕ 삭제! 메모 수정 창에서 '🗑 삭제'하면 바탕화면 포스트잇에서도 즉시 함께 사라져요."),
-            ("④ 펫을 종료해도 유지", "트레이 '종료 (포스트잇 유지)'를 눌러도 포스트잇은 바탕화면에 남아 계속 쓸 수 있어요."),
+            ("④ 다른 곳 클릭 = 저장", "메모는 입력하는 동안엔 그대로 두고, 다른 곳을 클릭하면(또는 Shift+Enter·닫기) 자동 저장돼요. 메모 수정 창은 포스트잇 뒤로 숨지 않아요."),
+            ("⑤ 펫을 종료해도 유지", "트레이 '종료 (포스트잇 유지)'를 눌러도 포스트잇은 바탕화면에 남아 계속 쓸 수 있어요."),
         ])
         act = tk.Frame(f)
         act.pack(fill="x", pady=(10, 0))
@@ -434,7 +436,7 @@ class HelpGuideWindow(Window):
     def _build_tab_split(self):
         f = self._make_tab("🖥 모니터 이동 · 분할", self._draw_split_diagram)
         self._add_steps(f, [
-            ("① 모니터 번호 클릭", "포스트잇 상단 '모니터 1 2 …' 숫자를 누르면 해당 모니터로 즉시 이동해요. (현재 모니터 강조)"),
+            ("① 모니터 번호 클릭", "포스트잇 상단 '모니터 1 2 …' 숫자를 누르면 해당 모니터로 즉시 이동해요. (현재 모니터 강조) 메모 포스트잇을 옮기면 그 모니터를 기억해서 새 메모도 거기서 열려요."),
             ("② ◫ 좌우 2·3·4분할", "'◫ 좌우▾'를 눌러 현재 모니터를 2열·3열·4열로 나누거나 원하는 칸으로 딱 맞춰 배치해요."),
             ("③ ⬓ 상하 2·3·4분할", "'⬓ 상하▾'를 눌러 현재 모니터를 2행·3행·4행으로 깔끔하게 쌓아 배치해요."),
             ("④ ⊞ 2×2 · ↺ 원복", "'⊞ 2×2'는 4분할 격자 배치, '↺'는 원래 포스트잇 크기로 되돌려요."),
@@ -504,11 +506,20 @@ class HelpGuideWindow(Window):
         c.create_text(284, 206, text="▸ 🍅 집중 시작 / 이름 붙이기", font=f_s, fill=p["muted"], anchor="w")
 
         # 오른쪽: 바탕화면 더블클릭 = 얼음
-        c.create_rectangle(500, 32, 678, 220, fill=p["surface_alt"], outline=p["border"], width=2)
-        c.create_text(589, 58, text="③ 바탕화면 빈 곳", font=f_b, fill=p["fg"])
-        c.create_text(589, 82, text="더블클릭!", font=(fam, 12, "bold"), fill=p["accent"])
-        c.create_text(589, 124, text="❄ 얼음 (정지)", font=(fam, 13, "bold"), fill=p["chat_url"])
-        c.create_text(589, 158, text="다시 더블클릭하면\n펫들이 다시 움직여요", font=f_s, fill=p["muted"], justify="center")
+        c.create_rectangle(500, 20, 678, 232, fill=p["surface_alt"], outline=p["border"], width=2)
+        c.create_text(589, 38, text="③ 바탕화면 빈 곳 더블클릭", font=f_b, fill=p["fg"])
+        c.create_text(589, 66, text="❄ 얼음 (정지)", font=(fam, 13, "bold"), fill=p["chat_url"])
+        c.create_text(589, 96, text="다시 더블클릭하면 풀려요", font=f_s, fill=p["muted"])
+        c.create_line(512, 116, 666, 116, fill=p["border"], dash=(4, 3))
+        # ⑤ 여러 모니터 건너가기 (옆 모니터 바닥이 높으면 점프)
+        c.create_text(589, 132, text="⑤ 옆 모니터로 산책", font=f_b, fill=p["fg"])
+        c.create_rectangle(512, 150, 586, 216, fill=p["bg"], outline=p["border"], width=2)
+        c.create_rectangle(592, 162, 666, 204, fill=p["bg"], outline=p["border"], width=2)
+        c.create_text(549, 206, text="1", font=(fam, 8, "bold"), fill=p["muted"])
+        c.create_text(629, 196, text="2", font=(fam, 8, "bold"), fill=p["muted"])
+        c.create_oval(556, 196, 570, 210, fill="#fff6d6", outline="#8a6d3b", width=2)
+        c.create_line(566, 196, 584, 168, 606, 192, smooth=True, arrow="last", fill=p["ok"], width=2)
+        c.create_text(589, 160, text="폴짝!", font=(fam, 8, "bold"), fill=p["ok"])
 
     def _draw_sticky_diagram(self, c, p, fam):
         f_b, f_s = (fam, 10, "bold"), (fam, 9)
@@ -563,7 +574,7 @@ class HelpGuideWindow(Window):
         c.create_rectangle(414, 56, 668, 132, fill="#ffffff", outline="#9be7b0", width=2)
         c.create_rectangle(420, 62, 662, 82, fill="#9be7b0", outline="")
         c.create_text(426, 72, text="🔗 할 일: 견적서 #업무", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
-        c.create_text(424, 106, text="• 단가표 첨부 및 최종 확인\n• 클릭하면 메모 수정 창 열림", font=(fam, 8), fill="#1a1a1a", anchor="w")
+        c.create_text(424, 106, text="• 클릭하면 메모 수정 창 열림\n• 다른 곳 클릭하면 자동 저장", font=(fam, 8), fill="#1a1a1a", anchor="w")
         # 메모 수정 창 액션 버튼 안내 박스
         c.create_rectangle(414, 142, 668, 202, fill="#ffffff", outline="#1e8e48", width=2)
         c.create_text(424, 156, text="메모 수정 창 하단 버튼:", font=(fam, 8, "bold"), fill="#0d2415", anchor="w")
@@ -591,9 +602,12 @@ class HelpGuideWindow(Window):
         c.create_rectangle(306, 48, 370, 86, fill="#fff6c2", outline="#c99700", width=2)
         c.create_text(338, 67, text="이동 완료!", font=(fam, 8, "bold"), fill="#1a1608")
 
-        c.create_rectangle(466, 22, 668, 94, fill=p["accent_bg"], outline=p["accent"], width=2)
-        c.create_text(567, 44, text="↺ 원복 버튼", font=f_b, fill=p["accent_fg"])
-        c.create_text(567, 70, text="분할로 커진 포스트잇을\n원래 크기로 되돌려요", font=f_s, fill=p["fg"], justify="center")
+        c.create_rectangle(466, 14, 668, 52, fill=p["accent_bg"], outline=p["accent"], width=2)
+        c.create_text(567, 26, text="↺ 원복 버튼", font=f_b, fill=p["accent_fg"])
+        c.create_text(567, 42, text="분할 전 원래 크기로 되돌려요", font=(fam, 8), fill=p["accent_fg"])
+        c.create_rectangle(466, 58, 668, 100, fill="#dcf8e4", outline="#1e8e48", width=2)
+        c.create_text(567, 71, text="📝 모니터 기억", font=f_b, fill="#0d2415")
+        c.create_text(567, 89, text="새 메모도 마지막 고른 모니터에서", font=(fam, 8), fill="#15803d")
 
         # 하단: 분할 3종 미리보기 (좌우 2/3/4, 상하 2/3/4, 2x2)
         boxes = [
