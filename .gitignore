@@ -3,6 +3,7 @@ build/
 build_seller/
 dist/
 dist_seller/
+DesktopPets.zip
 *.spec
 
 # 파이썬
