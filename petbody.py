@@ -919,6 +919,7 @@ class Pet:
 
     def update_ground(self):
         kind, hwnd = self.ground
+        l_nb = l_y = r_nb = r_y = None
         if kind == "win":
             idx = self.app.z_index.get(hwnd)
             rect = window_rect(hwnd) if idx is not None and user32.IsWindow(hwnd) else None
@@ -949,13 +950,15 @@ class Pet:
                     self.say(random.choice(["으앗!", "미끄러워!"]), 40)
                 return self.fall()
         elif kind == "floor":
-            _, work = monitor_info(self.x, self.y - 5)
+            mon, work = monitor_info(self.x, self.y - 5)
             if work[3] - self.y > self.sh / 2:      # 옆 모니터 바닥이 더 낮으면 뛰어내림
                 return self.fall(self.dir * self.spd(), 0)
             self.y = work[3]
             # 옆에 모니터가 이어져 있으면 경계에서 멈추지 않고 건너감
-            left_edge = -1e9 if self.floor_neighbor(work[0] - 5) else work[0] + self.corner
-            right_edge = 1e9 if self.floor_neighbor(work[2] + 5) else work[2] - self.corner
+            l_nb, l_y = self.floor_neighbor(mon[0] - 5, mon)
+            r_nb, r_y = self.floor_neighbor(mon[2] + 5, mon)
+            left_edge = -1e9 if l_nb == "walk" else work[0] + self.corner
+            right_edge = 1e9 if r_nb == "walk" else work[2] - self.corner
             self.x = clamp(self.x, left_edge, right_edge)
         else:                                       # 벽 / 천장
             _, work = monitor_info(*self.center())
@@ -1005,6 +1008,7 @@ class Pet:
                     self.attach("wl" if self.dir > 0 else "wr", sx, sy, h, t)
                 elif nx < left_edge or nx > right_edge:
                     side = "lwall" if nx < left_edge else "rwall"
+                    nb, nb_y = (l_nb, l_y) if side == "lwall" else (r_nb, r_y)
                     if kind == "win" and self.climber and self.can_descend(hwnd, rect, side):
                         # 창 윗면 끝에서 옆면으로 내려가기 (dir 그대로 = 아래로)
                         l, t, r, b = rect
@@ -1012,11 +1016,22 @@ class Pet:
                                     r if side == "rwall" else l, t + self.corner, hwnd, t)
                     elif kind == "win" and self.brave:
                         self.x = nx                   # 가장자리에서 뛰어내림
+                    elif kind == "floor" and nb == "jump" and nb_y is not None:
+                        # 옆 모니터 바닥이 더 높으면 폴짝 점프해서 올라감
+                        h = max(24.0, self.y - nb_y + 28.0)
+                        vy = -min(18.0, (2 * GRAVITY * h) ** 0.5)
+                        vx = self.dir * max(self.spd(), 4.5)
+                        return self.fall(vx, vy)
                     elif (kind == "floor" and self.climber and is_outer(
                             work[0] - 5 if side == "lwall" else work[2] + 5, self.y - 30)):
                         # 화면 모서리에서 벽으로 올라타기 (dir 그대로 = 위로)
                         self.attach(side, work[0] if side == "lwall" else work[2],
                                     work[3] - self.corner)
+                    elif self.called or self.chase or self.ball:
+                        # 목표를 쫓다 경계에 막혔을 때 매 틱 제자리에서 방향 뒤집기 방지
+                        if self.called:
+                            self.called = None
+                            self.act, self.act_ticks = "idle", 40
                     else:
                         self.dir *= -1
                 else:
@@ -1065,10 +1080,19 @@ class Pet:
                 self.say(random.choice(self.lines))
         self.meet_friends()
 
-    def floor_neighbor(self, x):
-        """x 쪽에 이어진 모니터가 있고, 그 바닥이 너무 높지 않으면 건너갈 수 있음."""
-        m = monitor_at(x, self.y - 30)
-        return m is not None and m[1][3] >= self.y - self.sh / 2
+    def floor_neighbor(self, x, cur_mon=None):
+        """x 쪽에 이어진 모니터의 바닥 상태 ('walk', 'jump', 또는 None).
+        옆 모니터 바닥이 살짝 높아도 점프해서 건너갈 수 있게 함."""
+        for py in (self.y - 30, self.y - self.sh, self.y - self.sh * 2):
+            m = monitor_at(x, py)
+            if m is not None and (cur_mon is None or m[0] != cur_mon):
+                ny = m[1][3]
+                if ny >= self.y - self.sh / 2:
+                    return "walk", ny
+                if ny >= self.y - 220:
+                    return "jump", ny
+                return None, None
+        return None, None
 
     def ceil_neighbor(self, x, top):
         """x 쪽 모니터의 천장 높이가 같으면 천장을 타고 건너갈 수 있음."""
