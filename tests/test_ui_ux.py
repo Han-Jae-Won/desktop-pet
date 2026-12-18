@@ -255,6 +255,62 @@ class AlertsAndUiSmokeTests(unittest.TestCase):
             mgr.shown[0].resume_timer()
             mgr.close_all()
             self.assertEqual(len(mgr.shown), 0)
+
+            # 1) 그림 도움말 탭 전환 단축 동작 확인
+            hg = ui_guides.HelpGuideWindow(dummy_app)
+            hg.select_tab(2)
+            self.assertEqual(hg.nb.index(hg.nb.select()), 2)
+            hg.step_tab(1)
+            self.assertEqual(hg.nb.index(hg.nb.select()), 3)
+            hg.step_tab(1)
+            self.assertEqual(hg.nb.index(hg.nb.select()), 0)
+            hg.close()
+
+            # 2) 통합 설정 실시간 검색 -> 일치하는 탭 자동 선택 확인
+            sw = prod.SettingsWindow(dummy_app)
+            sw.find_var.set("투명도")
+            self.assertEqual(sw.nb.index(sw.nb.select()), 2)  # 펫 · 표시 탭
+            sw.find_var.set("포스트잇")
+            self.assertEqual(sw.nb.index(sw.nb.select()), 4)  # 화면 · 백업 탭
+            sw._clear_find()
+            sw.close()
+
+            # 3) MemoEditWindow 닫기(Esc/닫기) 시 확인 팝업 없이 자동 저장 및 _memo_editors 정리 확인
+            memos = prod.MemoStore.__new__(prod.MemoStore)
+            memos.items = []
+            memos.save = lambda: None
+            memos.add("원래 메모")
+            dummy_app.memos = memos
+            dummy_app.memo_update = lambda m, t: memos.update(m, t)
+            me = prod.MemoEditWindow(dummy_app, memos.items[0])
+            me.text.insert("end", "\n추가 줄")
+            with mock.patch("tkinter.messagebox.askyesno", side_effect=AssertionError("불필요한 확인창 호출")):
+                me.close_if_safe()
+            self.assertFalse(me.alive())
+            self.assertIn("추가 줄", memos.items[0]["text"])
+            self.assertNotIn(me, getattr(dummy_app, "_memo_editors", ()))
+
+            # 4) ChatWindow Tab 자동완성 순환 및 마지막 답변 복사 확인
+            dummy_pet = SimpleNamespace(
+                role="super", species="치이카와", name="비서", hello="안녕!",
+                chat_log=[("치이카와", "첫 인사예요!"), (None, "오늘"), ("치이카와", "마지막 답변 테스트")],
+                center=lambda: (400, 400),
+                brain=SimpleNamespace(suggestions=[], suggest_title=""),
+            )
+            dummy_app.role_label = lambda p: "슈퍼 비서"
+            dummy_app.chat_send = lambda p, t: None
+            cw = chat_ui.ChatWindow(dummy_app, dummy_pet)
+            cw.entry.insert(0, "오늘")
+            cw.update_autocomplete()
+            self.assertTrue(len(cw.ac_shown) >= 2)
+            first_ac, second_ac = cw.ac_shown[0], cw.ac_shown[1]
+            cw.on_entry_tab()
+            self.assertEqual(cw.entry.get().strip(), first_ac)
+            cw.on_entry_tab()
+            self.assertEqual(cw.entry.get().strip(), second_ac)
+            cw.copy_last_reply()
+            self.assertEqual(root.clipboard_get(), "마지막 답변 테스트")
+            cw.close()
         finally:
             root.destroy()
 

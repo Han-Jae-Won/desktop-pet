@@ -57,6 +57,9 @@ class ChatWindow(Window):
         self.hint_role = None
         self.msg_times = {}          # id/index -> "HH:MM"
         self.ac_shown = []
+        self._ac_cycle_idx = -1
+        self._ac_cycle_list = []
+        self._last_log_len = 0
         self.status_shown = None
         self._copy_toast_job = None
         super().__init__(app)
@@ -78,6 +81,8 @@ class ChatWindow(Window):
         self.ai_btn.pack(side="right", padx=(4, 0))
         tk.Button(header, text="지우기", font=SMALL, relief="groove", cursor="hand2",
                   padx=6, command=self.clear_chat).pack(side="right", padx=(4, 0))
+        tk.Button(header, text="답변 복사", font=SMALL, relief="groove", cursor="hand2",
+                  padx=6, command=self.copy_last_reply).pack(side="right", padx=(4, 0))
         tk.Button(header, text="그림 도움말", font=SMALL, relief="groove", cursor="hand2",
                   padx=6, command=lambda: self.app.open_window("help")).pack(side="right", padx=(4, 0))
         tk.Button(header, text="도움말", font=SMALL, relief="groove", cursor="hand2",
@@ -91,9 +96,16 @@ class ChatWindow(Window):
         self.entry.bind("<Return>", lambda e: self.send())
         self.entry.bind("<Up>", lambda e: self.history_step(-1))
         self.entry.bind("<Down>", lambda e: self.history_step(1))
+        self.entry.bind("<Tab>", self.on_entry_tab)
         self.entry.bind("<Escape>", self.on_entry_escape)
         self.entry.bind("<KeyRelease>", self.update_autocomplete)
         tk.Button(bar, text="보내기", font=FONT, cursor="hand2", padx=10, command=self.send).pack(side="left", padx=(6, 0))
+        w.bind("<Control-l>", lambda e: (self.clear_chat(), "break")[1])
+        w.bind("<Control-L>", lambda e: (self.clear_chat(), "break")[1])
+        w.bind("<Control-Shift-C>", lambda e: (self.copy_last_reply(), "break")[1])
+        w.bind("<Control-Shift-c>", lambda e: (self.copy_last_reply(), "break")[1])
+        w.bind("<Control-f>", lambda e: (self.entry.focus_set(), "break")[1])
+        w.bind("<Control-F>", lambda e: (self.entry.focus_set(), "break")[1])
 
         # ----- 입력 자동완성 칩 / 진행 상태 바 / 힌트 / 추천 단추
         self.ac_bar = tk.Frame(w, padx=12)
@@ -117,6 +129,7 @@ class ChatWindow(Window):
                            relief="flat", padx=14, pady=10, spacing1=2, spacing2=2, spacing3=5, yscrollcommand=sb.set)
         self.log.pack(side="left", fill="both", expand=True)
         sb.config(command=self.log.yview)
+        self.log.bind("<Button-3>", self._log_context_menu)
         if not self.pet.chat_log:
             self.pet.chat_log.append((self.pet.species, self.greeting()))
         self.apply_log_tags()
@@ -188,7 +201,61 @@ class ChatWindow(Window):
 
     def clear_chat(self):
         self.msg_times.clear()
+        self._last_log_len = 0
         self.app.chat_send(self.pet, "clear")
+        if self.alive():
+            self.entry.focus_set()
+
+    def copy_last_reply(self):
+        replies = [txt for name, txt in self.pet.chat_log if name is not None and txt]
+        if not replies:
+            self.update_status("복사할 답변이 없어요.")
+            return
+        self.copy_text(replies[-1])
+
+    def copy_all_chat(self):
+        lines = []
+        for name, txt in self.pet.chat_log:
+            who = "나" if name is None else name
+            lines.append(f"[{who}] {txt}")
+        if lines:
+            self.copy_text("\n\n".join(lines))
+
+    def _log_context_menu(self, e):
+        m = tk.Menu(self.win, tearoff=0)
+        sel = ""
+        try:
+            if self.log.tag_ranges("sel"):
+                sel = self.log.get("sel.first", "sel.last")
+        except tk.TclError:
+            sel = ""
+        if sel:
+            m.add_command(label="📋 선택한 글 복사", command=lambda s=sel: self.copy_text(s))
+            m.add_separator()
+        m.add_command(label="📋 마지막 답변 복사 (Ctrl+Shift+C)", command=self.copy_last_reply)
+        m.add_command(label="📋 대화 전체 복사", command=self.copy_all_chat)
+        m.add_separator()
+        m.add_command(label="🧹 대화 지우기 (Ctrl+L)", command=self.clear_chat)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def on_entry_tab(self, _e=None):
+        """추천 자동완성 칩이 있을 때 Tab 을 누르면 순서대로 입력 칸에 채움."""
+        pool = self._ac_cycle_list if self._ac_cycle_list else list(self.ac_shown or [])
+        if not pool:
+            return "break"
+        if not self._ac_cycle_list:
+            self._ac_cycle_list = pool
+            self._ac_cycle_idx = 0
+        else:
+            self._ac_cycle_idx = (self._ac_cycle_idx + 1) % len(self._ac_cycle_list)
+        chosen = self._ac_cycle_list[self._ac_cycle_idx]
+        self.entry.delete(0, "end")
+        self.entry.insert(0, chosen + (" " if chosen.endswith((":", "：")) else ""))
+        self.entry.icursor("end")
+        return "break"
 
     def active_work(self):
         """현재 진행 중인 백그라운드 작업 (라벨, 중지 함수) 또는 None."""
@@ -231,6 +298,9 @@ class ChatWindow(Window):
     def update_autocomplete(self, _e=None):
         if not self.alive() or not hasattr(self, "ac_bar"):
             return
+        if _e is None or getattr(_e, "keysym", "") != "Tab":
+            self._ac_cycle_list = []
+            self._ac_cycle_idx = -1
         matches = autocomplete_matches(self.entry.get(), self.pet.role, limit=4)
         if matches == self.ac_shown:
             return
@@ -241,7 +311,7 @@ class ChatWindow(Window):
             return
         p = theme.palette(self.theme_mode())
         small_f = theme.font_spec("small", self.font_scale(), self.font_family(), self.win)
-        tk.Label(self.ac_bar, text="추천:", font=small_f, bg=p["bg"], fg=p["muted"]).pack(side="left", padx=(0, 4), pady=(0, 4))
+        tk.Label(self.ac_bar, text="추천(Tab):", font=small_f, bg=p["bg"], fg=p["muted"]).pack(side="left", padx=(0, 4), pady=(0, 4))
         for cmd in matches:
             tk.Button(self.ac_bar, text=cmd, font=small_f, relief="groove", cursor="hand2",
                       bg=p["surface_alt"], fg=p["fg"], activebackground=p["btn_active"],
@@ -373,6 +443,11 @@ class ChatWindow(Window):
                               bg=pal["sugg_bg"], fg=pal["sugg_fg"],
                               command=lambda s=send: self.use_hint(s)).grid(row=i // 5, column=i % 5, sticky="ew",
                                                                            padx=(0, 4), pady=(2, 0))
+        prev_yview = self.log.yview()
+        at_bottom = prev_yview[1] >= 0.98
+        cur_len = len(p.chat_log)
+        has_new = cur_len != getattr(self, "_last_log_len", 0)
+        self._last_log_len = cur_len
         self.log.config(state="normal")
         self.log.delete("1.0", "end")
         for t in self.log.tag_names():
@@ -395,7 +470,10 @@ class ChatWindow(Window):
                 self.log.insert("end", "\n", "meta")
                 self.insert_rich(text, numbers=i == last)
         self.log.config(state="disabled")
-        self.log.see("end")
+        if has_new or at_bottom:
+            self.log.see("end")
+        else:
+            self.log.yview_moveto(prev_yview[0])
 
     # ----- 대화 속 링크: 주소·파일은 열고, 예문은 입력 칸에 넣음
     def insert_rich(self, text, numbers=False):

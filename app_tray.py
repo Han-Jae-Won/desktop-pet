@@ -43,36 +43,14 @@ class TrayMixin:
             pystray.MenuItem(lambda i: self.meeting_label() + (" — 친구들 숨김" if self.meeting_hide()
                                                                else " — 조용히"),
                              None, enabled=False, visible=lambda i: self.meeting),
-            pystray.MenuItem("보이기", act(self.toggle_visible),
-                             checked=lambda i: self.visible, default=True),
-            pystray.MenuItem(lambda i: "슈퍼 비서와 대화..." + hk("chat"), act(self.open_super_chat)),
+            pystray.MenuItem(lambda i: ("친구들 다시 보이기 · 대화..." if not self.visible else "슈퍼 비서와 대화...") + hk("chat"),
+                             act(self.on_tray_default), default=True),
             pystray.MenuItem(lambda i: "빠른 실행 · 명령 팔레트..." + hk("launcher"),
                              act(lambda: self.open_window("launcher"))),
+            pystray.MenuItem(lambda i: "새 메모 포스트잇 붙이기" + hk("sticky"),
+                             act(lambda: self.sticky_new_memo())),
+            pystray.MenuItem(lambda i: "영역 선택 캡처 · OCR" + hk("capture"), act(self.start_capture)),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("캐릭터 · 놀기", pystray.Menu(
-                pystray.MenuItem(lambda i: f"캐릭터 수: {len(self.pets)}명", pystray.Menu(
-                    *[pystray.MenuItem(f"{c}명" + ("  (기본)" if c == 3 else ""),
-                                       act(lambda c=c: self.set_pet_count(c)), radio=True,
-                                       checked=lambda i, c=c: self.settings["pet_count"] == c)
-                      for c in self.COUNT_CHOICES],
-                    pystray.Menu.SEPARATOR,
-                    pystray.MenuItem(lambda i: f"쉬는 친구 {len(self.resting)}명 (수를 늘리면 먼저 돌아와요)",
-                                     None, enabled=False))),
-                pystray.MenuItem(lambda i: f"캐릭터 그룹: {self.group_name()}", pystray.Menu(*groups),
-                                 visible=len(CHAR_GROUPS) > 1),
-                pystray.MenuItem("친구 추가", pystray.Menu(friends)),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("술래잡기 시작", act(lambda: self.start_chase())),
-                pystray.MenuItem("모두 곡예!", act(lambda: [p.start_trick() for p in self.pets])),
-                pystray.MenuItem("모두 특기 자랑!", act(lambda: [p.start_sig() for p in self.pets])),
-                pystray.MenuItem("한판 붙이기!", act(lambda: self.start_battle_any())),
-                pystray.MenuItem("공 던지기", act(self.spawn_ball)),
-                pystray.MenuItem("공 치우기", act(self.clear_balls), enabled=lambda i: bool(self.balls)),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("모두 재우기", act(lambda: [p.go_sleep() for p in self.pets])),
-                pystray.MenuItem("모두 깨우기", act(self.wake_all)),
-                pystray.MenuItem("모두 쉬게 하기", act(self.clear_pets)),
-            )),
             pystray.MenuItem("할 일 · 메모 · 알림", pystray.Menu(
                 pystray.MenuItem(lambda i: f"할 일 목록...  ({len(self.todos.pending())}개 남음)" + hk("todo"),
                                  act(lambda: self.open_window("todo"))),
@@ -97,10 +75,10 @@ class TrayMixin:
                 pystray.MenuItem(lambda i: self.goal_status() or "하루 목표 없음 (통합 설정에서 정해요)",
                                  None, enabled=False),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem(lambda i: f"집중 시작 ({self.settings['pomo_focus']}분)",
+                pystray.MenuItem(lambda i: f"집중 시작 ({self.settings['pomo_focus']}분)" + hk("pomo"),
                                  act(lambda: self.pomo_start()),
                                  enabled=lambda i: self.pomo_phase is None),
-                pystray.MenuItem(lambda i: "계속" if self.pomo_paused is not None else "일시정지",
+                pystray.MenuItem(lambda i: ("계속" if self.pomo_paused is not None else "일시정지") + hk("pomo"),
                                  act(self.pomo_toggle_pause),
                                  enabled=lambda i: self.pomo_phase is not None),
                 pystray.MenuItem("이번 단계 건너뛰기", act(self.pomo_skip),
@@ -169,7 +147,33 @@ class TrayMixin:
                                        checked=lambda i, n=n: self.settings["phrase_sec"] == n)
                       for n, label in ((15, "15초마다"), (30, "30초마다"), (60, "1분마다"), (300, "5분마다"), (600, "10분마다"))])),
             )),
+            pystray.MenuItem("캐릭터 · 놀기", pystray.Menu(
+                pystray.MenuItem(lambda i: f"캐릭터 수: {len(self.pets)}명", pystray.Menu(
+                    *[pystray.MenuItem(f"{c}명" + ("  (기본)" if c == 3 else ""),
+                                       act(lambda c=c: self.set_pet_count(c)), radio=True,
+                                       checked=lambda i, c=c: self.settings["pet_count"] == c)
+                      for c in self.COUNT_CHOICES],
+                    pystray.Menu.SEPARATOR,
+                    pystray.MenuItem(lambda i: f"쉬는 친구 {len(self.resting)}명 (수를 늘리면 먼저 돌아와요)",
+                                     None, enabled=False))),
+                pystray.MenuItem(lambda i: f"캐릭터 그룹: {self.group_name()}", pystray.Menu(*groups),
+                                 visible=len(CHAR_GROUPS) > 1),
+                pystray.MenuItem("친구 추가", pystray.Menu(friends)),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("술래잡기 시작", act(lambda: self.start_chase())),
+                pystray.MenuItem("모두 곡예!", act(lambda: [p.start_trick() for p in self.pets])),
+                pystray.MenuItem("모두 특기 자랑!", act(lambda: [p.start_sig() for p in self.pets])),
+                pystray.MenuItem("한판 붙이기!", act(lambda: self.start_battle_any())),
+                pystray.MenuItem("공 던지기", act(self.spawn_ball)),
+                pystray.MenuItem("공 치우기", act(self.clear_balls), enabled=lambda i: bool(self.balls)),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("모두 재우기", act(lambda: [p.go_sleep() for p in self.pets])),
+                pystray.MenuItem("모두 깨우기", act(self.wake_all)),
+                pystray.MenuItem("모두 쉬게 하기", act(self.clear_pets)),
+            )),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(lambda i: "친구들 보이기" + hk("visible"), act(self.toggle_visible),
+                             checked=lambda i: self.visible),
             pystray.MenuItem(lambda i: ("다시 움직이기 (얼음 풀기)" if self.frozen else "멈추기 (얼음)") + hk("freeze"),
                              act(self.toggle_freeze)),
             pystray.MenuItem("설정", pystray.Menu(
@@ -207,6 +211,12 @@ class TrayMixin:
             pystray.MenuItem("모두 종료 (포스트잇 포함)", act(lambda: self.quit(keep_stickies=False))),
         )
         return pystray.Icon(APP_NAME, tray_icon_image(names=self.char_list()), "데스크톱 펫", menu)
+
+    def on_tray_default(self):
+        """트레이 아이콘 왼쪽 클릭: 숨김 상태면 먼저 다시 보여 주고 슈퍼 비서 대화 창을 엶."""
+        if not getattr(self, "visible", True):
+            self.toggle_visible()
+        self.open_super_chat()
 
     # ----- 테마 · 폰트 · 투명도
     def theme_mode(self):
@@ -484,7 +494,8 @@ class TrayMixin:
 
     def reminder_menu_items(self, act):
         """트레이 '할 일 알림' 메뉴 (열 때마다 새로 만듦)."""
-        yield pystray.MenuItem("새 알림 추가...  (Ctrl+Alt+R)", act(self.open_reminder_form))
+        rem_hk = self.hotkey_label("reminder")
+        yield pystray.MenuItem("새 알림 추가..." + (f"  ({rem_hk})" if rem_hk else ""), act(self.open_reminder_form))
         yield pystray.Menu.SEPARATOR
         upcoming = sorted(list(self.reminders), key=lambda r: r["at"])
         if not upcoming:

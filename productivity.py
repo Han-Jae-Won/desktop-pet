@@ -1329,14 +1329,27 @@ class TodoWindow(Window):
         self.entry = tk.Entry(top, font=FONT)
         self.entry.pack(side="left", fill="x", expand=True, ipady=3)
         self.entry.bind("<Return>", lambda e: self.add())
-        tk.Button(top, text="추가", font=FONT, width=6, command=self.add).pack(side="left", padx=(6, 0))
+        self.entry.bind("<Escape>", self._on_entry_escape)
+        tk.Button(top, text="추가", font=FONT, width=6, cursor="hand2", command=self.add).pack(side="left", padx=(6, 0))
+        tk.Button(top, text="🧹 완료 정리", font=SMALL, cursor="hand2",
+                  command=self.clear_done).pack(side="left", padx=(6, 0))
         tk.Button(top, text="📋 전체 복사", font=SMALL, cursor="hand2",
-                  command=self.copy_all).pack(side="left", padx=(6, 0))
+                  command=self.copy_all).pack(side="left", padx=(4, 0))
         tk.Button(top, text="📌 바탕화면 포스트잇", font=SMALL, bg="#eef4ff", cursor="hand2",
                   command=lambda: hasattr(self.app, "sticky_open_todo") and self.app.sticky_open_todo()).pack(
             side="left", padx=(4, 0))
-        tk.Label(w, text="▶ 집중 · ☆ 중요(우클릭=#태그) · 📅 기한 · 📝 메모 연결 · ✎ 수정 · 📋 복사 · ✕ 삭제",
-                 font=SMALL, fg="#777777").pack(anchor="w", padx=12)
+        find_row = tk.Frame(w, padx=12)
+        find_row.pack(fill="x", pady=(0, 2))
+        tk.Label(find_row, text="🔎 검색", font=SMALL, fg="#777777").pack(side="left")
+        self.search_var = tk.StringVar(master=w)
+        self.search_e = tk.Entry(find_row, textvariable=self.search_var, font=SMALL, width=22)
+        self.search_e.pack(side="left", padx=(6, 4))
+        self.search_e.bind("<Escape>", self._on_search_escape)
+        tk.Button(find_row, text="✕", font=SMALL, width=2, relief="flat", fg="#999999", cursor="hand2",
+                  command=lambda: (self.search_var.set(""), self.entry.focus_set())).pack(side="left")
+        tk.Label(find_row, text="더블클릭=수정 · 우클릭=빠른 메뉴 · Ctrl+F=검색",
+                 font=SMALL, fg="#777777").pack(side="right")
+        self.search_var.trace_add("write", lambda *a: self.refresh())
         self.filter_mode = ""                    # ""=전체, "important"=중요만, "#태그"=특정 태그
         self.tagbar = tk.Frame(w, padx=12)
         self.tagbar.pack(fill="x", pady=(4, 0))
@@ -1356,8 +1369,38 @@ class TodoWindow(Window):
         self.canvas.bind_all("<MouseWheel>", self.on_wheel, add="+")
         self.footer = tk.Label(w, font=SMALL, fg="#555555", padx=12, pady=8, anchor="w")
         self.footer.pack(fill="x")
+        w.bind("<Control-f>", lambda e: (self.search_e.focus_set(), self.search_e.select_range(0, "end"), "break")[2])
+        w.bind("<Control-F>", lambda e: (self.search_e.focus_set(), self.search_e.select_range(0, "end"), "break")[2])
+        w.bind("<Control-n>", lambda e: (self.entry.focus_set(), "break")[1])
+        w.bind("<Control-N>", lambda e: (self.entry.focus_set(), "break")[1])
+        w.bind("<Control-Shift-C>", lambda e: (self.copy_all(), "break")[1])
+        w.bind("<Control-Shift-c>", lambda e: (self.copy_all(), "break")[1])
         self.refresh()
         self.entry.focus_set()
+
+    def _on_entry_escape(self, _e=None):
+        if self.entry.get():
+            self.entry.delete(0, "end")
+            return "break"
+        return None
+
+    def _on_search_escape(self, _e=None):
+        if self.search_var.get():
+            self.search_var.set("")
+            return "break"
+        self.entry.focus_set()
+        return "break"
+
+    def clear_done(self):
+        done_ids = [it["id"] for it in self.app.todos.items if it.get("done")]
+        if not done_ids:
+            self.footer.config(text="정리할 완료 항목이 없어요.")
+            self.win.after(1800, lambda: self.alive() and self.refresh())
+            return
+        for tid in done_ids:
+            self.app.todo_delete(tid)
+        self.footer.config(text=f"✓ 완료한 할 일 {len(done_ids)}개를 정리했어요!")
+        self.win.after(1800, lambda: self.alive() and self.refresh())
 
     def on_wheel(self, e):
         if self.alive() and str(e.widget).startswith(str(self.win)):
@@ -1409,8 +1452,12 @@ class TodoWindow(Window):
             items = [it for it in all_items if any(t.casefold() == want_tag for t in TodoList.item_tags(it))]
         else:
             items = all_items
+        q = getattr(self, "search_var", None)
+        q_str = q.get().strip().casefold() if q else ""
+        if q_str:
+            items = [it for it in items if q_str in it["text"].casefold()]
         if not items:
-            empty_msg = "조건에 맞는 할 일이 없어요." if self.filter_mode else "아직 할 일이 없어요. 위에 적고 Enter!"
+            empty_msg = "조건에 맞는 할 일이 없어요." if (self.filter_mode or q_str) else "아직 할 일이 없어요. 위에 적고 Enter!"
             tk.Label(self.rows, text=empty_msg, font=f_body,
                      bg=pal["bg"], fg=pal["muted"]).pack(anchor="w", pady=10)
         for it in items:
@@ -1428,10 +1475,12 @@ class TodoWindow(Window):
             fg = pal["muted"] if it["done"] else (pal["warn"] if it["id"] == focus_id else pal["fg"])
             cb = tk.Checkbutton(row, text=label, variable=var, font=f_done if it["done"] else f_body, anchor="w",
                                 justify="left", wraplength=240, bg=pal["bg"], fg=fg,
-                                activebackground=pal["bg"], activeforeground=fg,
+                                activebackground=pal["bg"], activeforeground=fg, cursor="hand2",
                                 selectcolor=pal["entry_bg"] if self.is_dark() else pal["surface"],
                                 command=lambda i=it["id"], v=var: self.app.todo_set_done(i, v.get()))
             cb.pack(side="left", fill="x", expand=True)
+            cb.bind("<Double-Button-1>", lambda e, i=it["id"]: (self.edit_todo(i), "break")[1])
+            cb.bind("<Button-3>", lambda e, i=it["id"]: self.item_context_menu(e, i))
             tk.Button(row, text="✕", font=f_small, width=2, relief="flat", bg=pal["bg"], fg=pal["muted"],
                       cursor="hand2", command=lambda i=it["id"]: self.app.todo_delete(i)).pack(side="right")
             tk.Button(row, text="복사", font=f_small, relief="flat", bg=pal["bg"], fg=pal["fg"],
@@ -1493,6 +1542,25 @@ class TodoWindow(Window):
             w.text_e.focus_set()
         else:
             editors[tid] = TodoEditWindow(self.app, it)
+
+    def item_context_menu(self, e, tid):
+        it = self.app.todos.get(tid)
+        if not it:
+            return
+        m = tk.Menu(self.win, tearoff=0)
+        m.add_command(label="✎ 할 일 수정...", command=lambda: self.edit_todo(tid))
+        if not it["done"]:
+            m.add_command(label="▶ 이 일로 뽀모도로 집중", command=lambda: self.app.todo_focus(tid))
+            m.add_command(label="⭐ 중요도 변경", command=lambda: self.app.todo_star(tid))
+        if hasattr(self.app, "todo_open_memo"):
+            m.add_command(label="📝 연결 메모 열기/만들기", command=lambda: self.app.todo_open_memo(tid))
+        m.add_command(label="📋 내용 복사", command=lambda: self.copy_text(it["text"]))
+        m.add_separator()
+        m.add_command(label="✕ 삭제", command=lambda: self.app.todo_delete(tid))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
 
     def memo_link_menu(self, e, tid):
         """할 일의 📝 버튼 우클릭 메뉴: 연결된 메모 열기 / 새 메모 연결 / 기존 메모 연결 / 해제."""
@@ -1913,7 +1981,9 @@ class MemoInput(Window):
                   command=self.save_now).pack(side="right")
         tk.Button(bar, text="📋 복사", font=FONT, cursor="hand2", padx=8,
                   command=self.copy_now).pack(side="right", padx=(0, 6))
-        self._default_hint = "다른 곳을 클릭하면 자동 저장돼요 · Enter 줄바꿈 · Shift+Enter 저장 후 닫기 · Esc 닫기"
+        self.char_lbl = tk.Label(bar, text=f"0 / {self.app.memos.MAX_LEN}자", font=SMALL, fg="#777777")
+        self.char_lbl.pack(side="right", padx=(0, 10))
+        self._default_hint = "다른 곳을 클릭하면 자동 저장 · Ctrl+S 즉시 저장 · Shift+Enter 저장 후 닫기 · Esc 닫기"
         self.hint_lbl = tk.Label(body, text=self._default_hint, font=SMALL, fg="#777777")
         self.hint_lbl.pack(side="bottom", anchor="w", pady=(6, 0))
         tbox = tk.Frame(body)
@@ -1925,8 +1995,23 @@ class MemoInput(Window):
         self.text.pack(side="left", fill="both", expand=True)
         sb.config(command=self.text.yview)
         self.text.bind("<Return>", self.on_enter)
+        self.text.bind("<Control-Return>", lambda e: (self.save_now(), "break")[1])
+        self.text.bind("<Control-s>", lambda e: self.save_keep_open())
+        self.text.bind("<Control-S>", lambda e: self.save_keep_open())
+        self.text.bind("<KeyRelease>", self._update_char_count)
         self.text.bind("<FocusOut>", lambda e: self.autosave())   # 타이핑 중엔 저장 안 함: 포커스가 벗어날 때 저장
         self.text.focus_set()
+
+    def _update_char_count(self, _e=None):
+        if self.alive() and hasattr(self, "char_lbl"):
+            n = len(self.text.get("1.0", "end").strip())
+            self.char_lbl.config(text=f"{n} / {self.app.memos.MAX_LEN}자")
+
+    def save_keep_open(self):
+        if not self.autosave():
+            if self.text.get("1.0", "end").strip():
+                self.hint_lbl.config(text=f"✓ 저장됨 ({time.strftime('%H:%M:%S')})")
+        return "break"
 
     def _schedule_autosave(self, _e=None):
         if self._autosave_job:
@@ -2018,16 +2103,19 @@ class MemoEditWindow(Window):
         body.pack(fill="both", expand=True)
         bar = tk.Frame(body)                     # 창을 줄여도 버튼이 남게 먼저 배치
         bar.pack(side="bottom", fill="x", pady=(8, 0))
-        self.hint_lbl = tk.Label(bar, text="다른 곳을 클릭하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기", font=SMALL,
-                                 fg="#777777")
+        self._default_hint = "다른 곳을 클릭하면 자동 저장 · Ctrl+S 저장 · Shift+Enter 저장 후 닫기 · Esc 닫기"
+        self.hint_lbl = tk.Label(bar, text=self._default_hint, font=SMALL, fg="#777777")
         self.hint_lbl.pack(side="left")
-        tk.Button(bar, text="닫기", font=FONT, width=6, command=self.close_if_safe).pack(side="right")
-        tk.Button(bar, text="저장", font=FONT, width=6, bg="#eef4ff", command=self.save).pack(side="right", padx=6)
-        tk.Button(bar, text="📋 복사", font=FONT, command=self.copy_now).pack(side="right")
+        tk.Button(bar, text="닫기", font=FONT, width=6, cursor="hand2", command=self.close_if_safe).pack(side="right")
+        tk.Button(bar, text="저장", font=FONT, width=6, bg="#eef4ff", cursor="hand2", command=self.save).pack(side="right", padx=6)
+        tk.Button(bar, text="📋 복사", font=FONT, cursor="hand2", command=self.copy_now).pack(side="right")
         tk.Button(bar, text="✅ 할 일로 등록", font=FONT, bg="#fff4e0", cursor="hand2",
                   command=self.register_as_todo).pack(side="right", padx=(0, 6))
         tk.Button(bar, text="🗑 삭제", font=FONT, fg="#c62828", cursor="hand2",
                   command=self.delete_memo).pack(side="right", padx=(0, 6))
+        self.char_lbl = tk.Label(bar, text=f"{len(self._saved_text)} / {self.app.memos.MAX_LEN}자",
+                                 font=SMALL, fg="#777777")
+        self.char_lbl.pack(side="right", padx=(0, 8))
         sb = tk.Scrollbar(body, orient="vertical")
         sb.pack(side="right", fill="y")
         self.text = tk.Text(body, font=FONT, width=68, height=15, wrap="word", undo=True,
@@ -2039,7 +2127,20 @@ class MemoEditWindow(Window):
         self.text.mark_set("insert", "end-1c")
         self.text.see("insert")
         self.text.bind("<Return>", self.on_enter)
+        self.text.bind("<Control-Return>", lambda e: (self.save(), "break")[1])
+        self.text.bind("<Control-s>", lambda e: self.save_keep_open())
+        self.text.bind("<Control-S>", lambda e: self.save_keep_open())
+        self.text.bind("<KeyRelease>", self._update_char_count)
         self.text.bind("<FocusOut>", lambda e: self.autosave())   # 타이핑 중엔 저장 안 함: 포커스가 벗어날 때 저장
+
+    def _update_char_count(self, _e=None):
+        if self.alive() and hasattr(self, "char_lbl"):
+            self.char_lbl.config(text=f"{len(self.content())} / {self.app.memos.MAX_LEN}자")
+
+    def save_keep_open(self):
+        if not self.autosave() and self.content():
+            self.hint_lbl.config(text=f"✓ 저장됨 ({time.strftime('%H:%M:%S')})")
+        return "break"
 
     def _schedule_autosave(self, _e=None):
         if self._deleted:
@@ -2072,6 +2173,7 @@ class MemoEditWindow(Window):
         else:
             self.app.memos.update(self.memo, text)
         self._saved_text = text
+        self.original = text
         self.hint_lbl.config(text=f"✓ 자동 저장됨 ({time.strftime('%H:%M:%S')})")
         return True
 
@@ -2137,8 +2239,7 @@ class MemoEditWindow(Window):
         self.win.clipboard_clear()
         self.win.clipboard_append(txt)
         self.hint_lbl.config(text="✓ 클립보드에 복사했어요!")
-        self.win.after(1800, lambda: self.alive() and self.hint_lbl.config(
-            text="다른 곳을 클릭하면 자동 저장돼요 · Shift+Enter 저장 후 닫기 · Esc 닫기"))
+        self.win.after(1800, lambda: self.alive() and self.hint_lbl.config(text=self._default_hint))
 
     def content(self):
         return self.text.get("1.0", "end").strip()
@@ -2158,7 +2259,8 @@ class MemoEditWindow(Window):
             return
         if not text:
             if messagebox.askyesno("메모 수정", "내용이 비었어요. 이 메모를 지울까요?", parent=self.win):
-                self.destroy()
+                self._deleted = True
+                self.close()
                 i = store.index(self.memo)
                 if i >= 0:
                     self.app.memo_delete(i)
@@ -2166,27 +2268,22 @@ class MemoEditWindow(Window):
         if store.index(self.memo) < 0:           # 수정하는 동안 지워진 메모
             again = messagebox.askyesno("메모 수정", "수정하는 동안 지워진 메모예요. 새 메모로 저장할까요?",
                                         parent=self.win)
-            self.destroy()
+            self._deleted = True
+            self.close()
             if again:
                 self.app.memo_add(text)
             return
-        self.destroy()
-        if text != self.original.strip():
-            self.app.memo_update(self.memo, text)
-
-    def close_if_safe(self):
+        if text != self._saved_text:
+            if hasattr(self.app, "memo_update"):
+                self.app.memo_update(self.memo, text)
+            else:
+                store.update(self.memo, text)
+            self._saved_text = text
+            self.original = text
         self.close()
 
-    def close(self):
-        """저장하지 않은 내용이 있으면 물어보고 닫음."""
-        from tkinter import messagebox
-        if self.alive() and self.content() != self.original.strip() and not messagebox.askyesno(
-                "메모 수정", "고친 내용을 저장하지 않고 닫을까요?", parent=self.win):
-            return
-        self.destroy()
-
     def destroy(self):
-        super().close()
+        self.close()
 
 
 class MemoListWindow(Window):
@@ -2238,10 +2335,22 @@ class MemoListWindow(Window):
         self.canvas.pack(side="left", fill="both", expand=True)
         w.bind("<MouseWheel>", self.on_wheel)
         w.bind("<Control-f>", lambda e: self.focus_search())
+        w.bind("<Control-F>", lambda e: self.focus_search())
+        w.bind("<Control-n>", lambda e: (self.app.open_window("memo"), "break")[1])
+        w.bind("<Control-N>", lambda e: (self.app.open_window("memo"), "break")[1])
+        w.bind("<Control-Shift-C>", lambda e: (self.copy_all(), "break")[1])
+        w.bind("<Control-Shift-c>", lambda e: (self.copy_all(), "break")[1])
         self.entry.bind("<Escape>", self.on_search_escape)
+        self.entry.bind("<Return>", self.open_first_match)
         self.query.trace_add("write", lambda *a: self.search_later())
         self.refresh()
         w.after_idle(self.focus_search)
+
+    def open_first_match(self, _e=None):
+        found = self.app.memos.search(self.query.get().strip())
+        if found:
+            self.edit(found[0][1])
+        return "break"
 
     # ----- 검색
     def focus_search(self):
@@ -2369,8 +2478,27 @@ class MemoListWindow(Window):
             for part in (row, date, label):      # 글·날짜·빈 곳 어디를 눌러도 수정
                 part.configure(cursor="hand2")
                 part.bind("<Button-1>", lambda e, m=m: self.edit(m))
+                part.bind("<Button-3>", lambda e, idx=i, m=m: self.memo_context_menu(e, idx, m))
             label.bind("<Enter>", lambda e, lb=label, c=pal["accent"]: lb.configure(fg=c))
             label.bind("<Leave>", lambda e, lb=label, c=pal["fg"]: lb.configure(fg=c))
+
+    def memo_context_menu(self, e, idx, memo):
+        m = tk.Menu(self.win, tearoff=0)
+        m.add_command(label="✎ 메모 수정...", command=lambda: self.edit(memo))
+        stickies = getattr(self.app, "stickies", None)
+        on_desk = bool(stickies and stickies.is_memo_pinned(memo))
+        m.add_command(label="📌 바탕화면 포스트잇 떼기" if on_desk else "📌 바탕화면 포스트잇 붙이기",
+                      command=lambda: self.toggle_sticky(memo))
+        m.add_command(label="⭐ 목록 고정 해제" if memo.get("pinned") else "⭐ 목록 상단 고정",
+                      command=lambda: self.pin(memo))
+        m.add_command(label="✅ 할 일로 등록", command=lambda: self.app.memo_to_todo(idx))
+        m.add_command(label="📋 클립보드 복사", command=lambda: self.copy(memo["text"]))
+        m.add_separator()
+        m.add_command(label="🗑 삭제", command=lambda: self.app.memo_delete(idx))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
 
     def copy(self, text):
         if not text:
@@ -2537,17 +2665,40 @@ class SettingsWindow(Window):
         outer = tk.Frame(w, padx=14, pady=12)
         outer.pack(fill="both", expand=True)
 
-        nb = ttk.Notebook(outer)
+        # 상단 설정 빠른 검색 바 (Ctrl+F)
+        sbar = tk.Frame(outer)
+        sbar.pack(fill="x", pady=(0, 8))
+        tk.Label(sbar, text="🔎 설정 찾기", font=BOLD).pack(side="left")
+        self.find_var = tk.StringVar(master=w)
+        self.find_entry = tk.Entry(sbar, textvariable=self.find_var, font=FONT, width=26)
+        self.find_entry.pack(side="left", padx=(6, 4))
+        tk.Button(sbar, text="✕", font=SMALL, width=2, relief="flat", fg="#999999", cursor="hand2",
+                  command=self._clear_find).pack(side="left")
+        tk.Label(sbar, text="예: 투명도, 포스트잇, 단축키, 테마, AI · Ctrl+S 저장",
+                 font=SMALL, fg="#777777").pack(side="right")
+
+        nb = self.nb = ttk.Notebook(outer)
         nb.pack(fill="both", expand=True)
         self.vars = {}
+        self._search_items = []                  # [(tab_idx, tab_name, text, widget)]
+        self._cur_tab_idx = -1
+        self._cur_tab_name = ""
 
         def make_tab(name):
             frame = tk.Frame(nb, padx=16, pady=12)
             nb.add(frame, text=f"  {name}  ")
+            self._cur_tab_idx = len(nb.tabs()) - 1
+            self._cur_tab_name = name
             return frame
 
+        def _reg(text, widget=None):
+            if text and self._cur_tab_idx >= 0:
+                self._search_items.append((self._cur_tab_idx, self._cur_tab_name, text, widget))
+
         def section(parent, text):
-            tk.Label(parent, text=text, font=BOLD).pack(anchor="w", pady=(10, 3))
+            lb = tk.Label(parent, text=text, font=BOLD)
+            lb.pack(anchor="w", pady=(10, 3))
+            _reg(text, lb)
 
         def row(parent):
             f = tk.Frame(parent)
@@ -2555,23 +2706,30 @@ class SettingsWindow(Window):
             return f
 
         def note(parent, text):
-            tk.Label(parent, text=text, font=SMALL, fg="#777777", wraplength=500,
-                     justify="left").pack(anchor="w", padx=(12, 0), pady=(0, 2))
+            lb = tk.Label(parent, text=text, font=SMALL, fg="#777777", wraplength=500, justify="left")
+            lb.pack(anchor="w", padx=(12, 0), pady=(0, 2))
+            _reg(text, lb)
 
         def check(f, key, text):
             v = self.vars[key] = tk.BooleanVar(value=bool(s.get(key, False)))
-            tk.Checkbutton(f, text=text, variable=v, font=FONT).pack(side="left")
+            cb = tk.Checkbutton(f, text=text, variable=v, font=FONT, cursor="hand2")
+            cb.pack(side="left")
+            _reg(text, cb)
 
         def spin(f, key, lo, hi, suffix):
             v = self.vars[key] = tk.StringVar(value=str(s.get(key, lo)))
             tk.Spinbox(f, from_=lo, to=hi, textvariable=v, width=4, font=FONT).pack(side="left")
-            tk.Label(f, text=suffix, font=FONT).pack(side="left", padx=(2, 10))
+            lb = tk.Label(f, text=suffix, font=FONT)
+            lb.pack(side="left", padx=(2, 10))
+            _reg(suffix, lb)
 
         def radio(parent, key, choices):
             v = self.vars[key] = tk.StringVar(value=str(s.get(key, choices[0][0])))
             f = row(parent)
             for value, label in choices:
-                tk.Radiobutton(f, text=label, value=value, variable=v, font=FONT).pack(side="left", padx=(0, 8))
+                rb = tk.Radiobutton(f, text=label, value=value, variable=v, font=FONT, cursor="hand2")
+                rb.pack(side="left", padx=(0, 8))
+                _reg(label, rb)
 
         # ===== 1. 집중 · 업무 =====
         t1 = make_tab("집중 · 업무")
@@ -2760,12 +2918,93 @@ class SettingsWindow(Window):
         # ----- 하단 오류/저장 바
         self.msg = tk.Label(outer, text=" ", font=SMALL, fg="#c62828")
         self.msg.pack(anchor="w", pady=(6, 0))
-        buttons = tk.Frame(outer)
-        buttons.pack(anchor="e", pady=(4, 0))
-        tk.Button(buttons, text="저장", font=FONT, width=9, cursor="hand2", command=self.save).pack(side="left", padx=4)
+        bottom = tk.Frame(outer)
+        bottom.pack(fill="x", pady=(4, 0))
+        tk.Button(bottom, text="기본값 복원", font=SMALL, cursor="hand2",
+                  command=self.reset_defaults).pack(side="left")
+        buttons = tk.Frame(bottom)
+        buttons.pack(side="right")
+        tk.Button(buttons, text="저장", font=FONT, width=9, bg="#eef4ff", cursor="hand2",
+                  command=self.save).pack(side="left", padx=4)
         tk.Button(buttons, text="취소", font=FONT, width=9, cursor="hand2", command=self.cancel).pack(side="left")
         self._orig_alpha = int(s.get("pet_alpha", 100))
         self._initial = self._snapshot()
+        self._find_cycle = 0
+        self.find_var.trace_add("write", lambda *a: self._on_find_change())
+        self.find_entry.bind("<Return>", lambda e: self._on_find_change(step=1))
+        self.find_entry.bind("<Escape>", self._on_find_escape)
+        w.bind("<Control-f>", lambda e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-F>", lambda e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-s>", lambda e: (self.save(), "break")[1])
+        w.bind("<Control-S>", lambda e: (self.save(), "break")[1])
+        w.bind("<Control-Return>", lambda e: (self.save(), "break")[1])
+        w.bind("<Control-Tab>", lambda e: self._step_tab(1))
+        w.bind("<Control-Shift-Tab>", lambda e: self._step_tab(-1))
+        for idx in range(5):
+            w.bind(f"<Alt-Key-{idx + 1}>", lambda e, i=idx: (self.nb.select(i), "break")[1])
+
+    def _step_tab(self, delta):
+        tabs = self.nb.tabs()
+        if tabs:
+            cur = self.nb.index(self.nb.select())
+            self.nb.select((cur + delta) % len(tabs))
+        return "break"
+
+    def _clear_find(self):
+        self.find_var.set("")
+        self.msg.config(text=" ")
+
+    def _on_find_escape(self, _e=None):
+        if self.find_var.get():
+            self._clear_find()
+            return "break"
+        return None
+
+    def _on_find_change(self, step=0):
+        import theme
+        pal = theme.palette(self.theme_mode())
+        q = self.find_var.get().strip().casefold()
+        if not q:
+            self._find_cycle = 0
+            self.msg.config(text=" ", fg=pal["warn"])
+            return
+        hits = [(ti, tn, txt) for ti, tn, txt, _ in self._search_items if q in txt.casefold()]
+        if not hits:
+            self.msg.config(text=f"'{self.find_var.get().strip()}' 설정을 찾지 못했어요.", fg=pal["warn"])
+            return
+        tab_order = list(dict.fromkeys((ti, tn) for ti, tn, _ in hits))
+        if step:
+            self._find_cycle = (self._find_cycle + step) % len(tab_order)
+        else:
+            self._find_cycle = 0
+        ti, tn = tab_order[self._find_cycle % len(tab_order)]
+        self.nb.select(ti)
+        sample = next(txt for t_i, _, txt in hits if t_i == ti)
+        more = f" · Enter로 다른 탭({len(tab_order)}개 탭)" if len(tab_order) > 1 else ""
+        self.msg.config(text=f"🔎 [{tn}] 탭 — '{sample[:34]}' 외 {len(hits)}개 일치{more}", fg=pal["ok"])
+        return "break"
+
+    def reset_defaults(self):
+        from tkinter import messagebox
+        import config
+        if not messagebox.askyesno("통합 설정", "모든 설정을 처음 추천 기본값으로 되돌릴까요?\n('저장'을 누르면 적용돼요)",
+                                   parent=self.win):
+            return
+        d = config.DEFAULT_SETTINGS
+        for key, var in self.vars.items():
+            if key in d:
+                var.set(bool(d[key]) if isinstance(var, tk.BooleanVar) else str(d[key]))
+        self.alpha_var.set(int(d.get("pet_alpha", 100)))
+        self._preview_alpha(self.alpha_var.get())
+        for ent, key in ((self.end, "workday_end"), (self.habit_time, "habit_time"),
+                         (self.llm_url, "llm_url"), (self.llm_model, "llm_model")):
+            ent.delete(0, "end")
+            ent.insert(0, str(d.get(key, "")))
+        self.words.delete(0, "end")
+        self.words.insert(0, ", ".join(d.get("distract_words", ())))
+        self.ignore.delete(0, "end")
+        self.ignore.insert(0, ", ".join(d.get("meeting_ignore", ())))
+        self.msg.config(text="기본값으로 되돌렸어요. '저장'을 누르면 적용돼요.")
 
     def _preview_alpha(self, val):
         pct = int(float(val))

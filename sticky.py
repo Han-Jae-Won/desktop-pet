@@ -255,6 +255,8 @@ class StickyNoteWindow:
         self._syncing_text = False
         self._editing_todo_id = None
         self._todo_filter = ""
+        self._memo_filter = ""
+        self._default_status = ""
         self._build()
 
     def _theme_mode(self):
@@ -318,7 +320,7 @@ class StickyNoteWindow:
 
         # 우측 툴 버튼: [✕] [—] [📌] [🔒] [●색상] [📋] [+]
         btn_opts = dict(font=f_small, relief="flat", bd=0, bg=bar_bg, fg=fg,
-                        activebackground=bg, activeforeground=fg, cursor="hand2", padx=5, pady=1)
+                        activebackground=bg, activeforeground=fg, cursor="hand2", padx=7, pady=2)
         self.close_btn = tk.Button(self.header, text="✕", command=self.detach, **btn_opts)
         self.close_btn.pack(side="right")
         self.fold_btn = tk.Button(self.header, text="▸" if self.rec.get("collapsed") else "—",
@@ -331,8 +333,9 @@ class StickyNoteWindow:
         self.lock_btn.pack(side="right")
         self.color_btn = tk.Button(self.header, text="●", command=self.cycle_color,
                                    font=f_small, relief="flat", bd=0, bg=bar_bg, fg=border,
-                                   activebackground=bg, activeforeground=border, cursor="hand2", padx=5)
+                                   activebackground=bg, activeforeground=border, cursor="hand2", padx=7, pady=2)
         self.color_btn.pack(side="right")
+        self.color_btn.bind("<Button-3>", self._color_menu)
         self.copy_btn = tk.Button(self.header, text="📋", command=self.copy_all_content, **btn_opts)
         self.copy_btn.pack(side="right")
         self.add_btn = tk.Button(self.header, text="+", command=self.new_note, **btn_opts)
@@ -388,13 +391,39 @@ class StickyNoteWindow:
         self.footer.pack_propagate(False)
         self.status_lbl = tk.Label(self.footer, text="", font=f_small, bg=bg, fg=muted, anchor="w")
         self.status_lbl.pack(side="left", fill="x", expand=True)
-        self.grip = tk.Label(self.footer, text="◢", font=f_bold, bg=bg, fg=muted, cursor="size_nw_se")
+        self.grip = tk.Label(self.footer, text="◢", font=f_bold, bg=bg, fg=muted, padx=6, cursor="size_nw_se")
         self.grip.pack(side="right")
         self.grip.bind("<ButtonPress-1>", self._start_resize)
         self.grip.bind("<B1-Motion>", self._on_resize)
         self.grip.bind("<ButtonRelease-1>", self._end_resize)
+        self.grip.bind("<Double-Button-1>", lambda e: self.restore_default_size())
         for fw in (self.footer, self.status_lbl):
             fw.bind("<Button-3>", self._popup_menu)
+
+        for btn_w, tip in (
+            (self.add_btn, "새 메모 포스트잇 만들기 (Ctrl+N)"),
+            (self.copy_btn, "포스트잇 전체 내용 복사 (Ctrl+Shift+C)"),
+            (self.color_btn, "색상 바꾸기 (우클릭: 목록에서 선택)"),
+            (self.lock_btn, "내용 가리기 · 잠금 (Ctrl+L)"),
+            (self.pin_btn, "항상 위 고정 / 바탕화면 고정 (Ctrl+T)"),
+            (self.fold_btn, "접기 / 펼치기 (제목줄 더블클릭)"),
+            (self.close_btn, "바탕화면에서 떼기 (내용은 그대로 유지)"),
+            (self.grip, "끌어서 크기 조절 · 더블클릭하면 기본 크기 복원"),
+        ):
+            self._bind_tip(btn_w, tip)
+
+        w.bind("<Control-n>", lambda e: (self.new_note(), "break")[1])
+        w.bind("<Control-N>", lambda e: (self.new_note(), "break")[1])
+        w.bind("<Control-s>", lambda e: self._on_ctrl_s())
+        w.bind("<Control-S>", lambda e: self._on_ctrl_s())
+        w.bind("<Control-Shift-C>", lambda e: (self.copy_all_content(), "break")[1])
+        w.bind("<Control-Shift-c>", lambda e: (self.copy_all_content(), "break")[1])
+        w.bind("<Control-l>", lambda e: (self.toggle_lock(), "break")[1])
+        w.bind("<Control-L>", lambda e: (self.toggle_lock(), "break")[1])
+        w.bind("<Control-t>", lambda e: (self.toggle_topmost(), "break")[1])
+        w.bind("<Control-T>", lambda e: (self.toggle_topmost(), "break")[1])
+        w.bind("<Control-f>", lambda e: self._focus_input())
+        w.bind("<Control-F>", lambda e: self._focus_input())
 
         self._apply_geometry()
         self._apply_body_state()
@@ -424,13 +453,14 @@ class StickyNoteWindow:
                                    highlightthickness=1, highlightbackground=border, highlightcolor=accent)
         self.todo_entry.pack(side="left", fill="x", expand=True, ipady=4)
         self.todo_entry.bind("<Return>", lambda e: on_add())
+        self.todo_entry.bind("<Escape>", lambda e: (self.todo_entry.delete(0, "end"), "break")[1])
         self.todo_add_btn = tk.Button(self.add_bar, text=placeholder_btn, font=f_small, relief="flat",
                                       bg=border, fg="#ffffff", activebackground=accent, activeforeground="#ffffff",
                                       cursor="hand2", padx=10, pady=3, command=on_add)
         self.todo_add_btn.pack(side="left", padx=(6, 0))
 
         self.filter_bar = tk.Frame(self.body, bg=bg)
-        if self.rec["kind"] == "todo":
+        if self.rec["kind"] in ("todo", "memo_board"):
             self.filter_bar.pack(fill="x", pady=(0, 6))
 
         self.list_wrap = tk.Frame(self.body, bg=bg)
@@ -465,6 +495,67 @@ class StickyNoteWindow:
     def _on_focus_out(self, _e=None):
         if self.rec["kind"] == "memo":
             self._flush_memo_edit()
+
+    def _bind_tip(self, widget, tip):
+        """마우스를 올렸을 때 하단 상태 바에 버튼 설명을 보여 주고 벗어나면 복원."""
+        def _enter(_e):
+            if self.alive() and hasattr(self, "status_lbl") and not getattr(self, "_toast_job", None):
+                self.status_lbl.config(text=f"💡 {tip}")
+
+        def _leave(_e):
+            if self.alive() and hasattr(self, "status_lbl") and not getattr(self, "_toast_job", None):
+                self.status_lbl.config(text=self._default_status)
+
+        widget.bind("<Enter>", _enter, add="+")
+        widget.bind("<Leave>", _leave, add="+")
+
+    def _set_default_status(self, text):
+        self._default_status = text
+        if self.alive() and hasattr(self, "status_lbl"):
+            self.status_lbl.config(text=text)
+
+    def _color_menu(self, e):
+        m = tk.Menu(self.win, tearoff=0)
+        for ck in COLOR_ORDER:
+            name = STICKY_COLORS[ck][0]
+            mark = "✓ " if self.rec.get("color") == ck else "   "
+            m.add_command(label=f"{mark}{name}", command=lambda c=ck: self.cycle_color(c))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _on_ctrl_s(self):
+        if self.rec["kind"] == "memo":
+            self._flush_memo_edit()
+            self._flash_status("✓ 저장했어요!")
+        elif hasattr(self, "todo_entry") and self.todo_entry.get().strip():
+            if self.rec["kind"] == "todo":
+                self._add_todo_inline()
+            else:
+                self._add_memo_inline()
+        return "break"
+
+    def _focus_input(self):
+        if self.rec.get("collapsed"):
+            self.toggle_collapse()
+        if self.rec.get("locked"):
+            return "break"
+        if hasattr(self, "todo_entry"):
+            self.todo_entry.focus_set()
+            self.todo_entry.select_range(0, "end")
+        elif hasattr(self, "text"):
+            self.text.focus_set()
+        return "break"
+
+    def _clear_done_todos(self):
+        done_ids = [it["id"] for it in self.app.todos.items if it.get("done")]
+        if not done_ids:
+            self._flash_status("정리할 완료 항목이 없어요.")
+            return
+        for tid in done_ids:
+            self._delete_todo_by_id(tid)
+        self._flash_status(f"✓ 완료한 할 일 {len(done_ids)}개를 정리했어요!")
 
     def _memo_obj(self):
         return self.mgr.find_memo(self.rec.get("memo_sid"))
@@ -512,8 +603,13 @@ class StickyNoteWindow:
                 self.win.after_cancel(self._toast_job)
             except tk.TclError:
                 pass
+        def _clear_toast():
+            self._toast_job = None
+            if self.alive():
+                self.refresh_content()
+
         self.status_lbl.config(text=msg)
-        self._toast_job = self.win.after(1800, lambda: self.alive() and self.refresh_content())
+        self._toast_job = self.win.after(1800, _clear_toast)
 
     def copy_all_content(self):
         """현재 포스트잇 전체 내용을 클립보드에 복사."""
@@ -739,7 +835,7 @@ class StickyNoteWindow:
         pending_n = len(self.app.todos.pending())
         done_n = len(all_items) - pending_n
         self.title_lbl.config(text=f"📌 오늘 할 일 ({pending_n})")
-        self.status_lbl.config(text=f"남음 {pending_n} · 완료 {done_n} · ★중요(우클릭=#태그) · 📅기한 · 📝메모")
+        self._set_default_status(f"남음 {pending_n} · 완료 {done_n} · ★중요(우클릭=#태그) · 📅기한 · 📝메모")
 
         # 중요 · #태그 필터 칩 바
         if hasattr(self, "filter_bar"):
@@ -866,18 +962,47 @@ class StickyNoteWindow:
             cb.pack(side="left", fill="x", expand=True)
             cb.bind("<MouseWheel>", self._on_wheel)
             cb.bind("<Button-3>", lambda e, tid=it["id"]: self._todo_edit_menu(e, tid))
+            for btn_w, tip in (
+                (sbtn, "클릭: 중요도 ★ 변경 · 우클릭: #중요/#업무 태그"),
+                (due_btn, "마감 기한 지정 (오늘/내일/금요일 등)"),
+                (mbtn, "클릭: 연결 메모 열기 · 우클릭: 메모 연결/해제"),
+                (ebtn, "클릭: 바로 수정 · 우클릭: 상세 수정 메뉴"),
+                (cbtn, "할 일 내용 클립보드 복사"),
+                (dbtn, "이 할 일 삭제"),
+            ):
+                self._bind_tip(btn_w, tip)
 
     def _refresh_memo_board(self):
         bg, bar_bg, border, fg, muted, accent = self._colors()
         f_body, _, f_small = self._fonts()
         for c in self.todo_rows.winfo_children():
             c.destroy()
-        found = self.app.memos.search("")
+        found = self.app.memos.search(self._memo_filter)
         total = len(self.app.memos.items)
         self.title_lbl.config(text=f"📝 메모 ({total})")
-        self.status_lbl.config(text=f"총 {total}개 · 📌 개별 카드로 떼어내기 · 클릭=수정")
+        self._set_default_status(f"총 {total}개 · 📌 개별 카드로 떼어내기 · 클릭=수정")
+        if hasattr(self, "filter_bar"):
+            mini_f = (f_small[0], max(8, f_small[1] - 1))
+            mini_b = (f_small[0], max(8, f_small[1] - 1), "bold")
+            self.filter_bar.configure(bg=bg)
+            for c in self.filter_bar.winfo_children():
+                c.destroy()
+            tags = self.app.memos.tags()[:5] if hasattr(self.app.memos, "tags") else []
+            if tags or self._memo_filter:
+                chips = [("", f"전체 {total}")] + [(f"#{t}", f"#{t} {n}") for t, n in tags]
+                for key, lbl_txt in chips:
+                    active = self._memo_filter.casefold() == key.casefold()
+                    tk.Button(
+                        self.filter_bar, text=lbl_txt, font=mini_b if active else mini_f,
+                        relief="flat", bd=0, padx=6, pady=1, cursor="hand2",
+                        bg=border if active else bar_bg,
+                        fg="#ffffff" if active else fg,
+                        activebackground=accent, activeforeground="#ffffff",
+                        command=lambda k=key: self._set_memo_filter(k),
+                    ).pack(side="left", padx=(0, 4))
         if not found:
-            lbl = tk.Label(self.todo_rows, text="저장된 메모가 없어요.\n아래 칸에 바로 적고 Enter!",
+            msg = f"'{self._memo_filter}' 태그가 있는 메모가 없어요." if self._memo_filter else "저장된 메모가 없어요.\n아래 칸에 바로 적고 Enter!"
+            lbl = tk.Label(self.todo_rows, text=msg,
                            font=f_body, bg=bg, fg=muted, justify="left", anchor="w")
             lbl.pack(anchor="w", pady=10)
             lbl.bind("<Button-3>", self._popup_menu)
@@ -932,6 +1057,10 @@ class StickyNoteWindow:
                 w_click.bind("<MouseWheel>", self._on_wheel)
                 w_click.bind("<Button-3>", self._popup_menu)
 
+    def _set_memo_filter(self, key):
+        self._memo_filter = "" if self._memo_filter.casefold() == key.casefold() and key != "" else key
+        self._refresh_memo_board()
+
     def _edit_memo(self, memo):
         prod.MemoEditWindow(self.app, memo)
 
@@ -969,11 +1098,13 @@ class StickyNoteWindow:
         linked = self.app.todos.find_by_memo_sid(memo.get("sid")) if hasattr(self.app.todos, "find_by_memo_sid") else []
         if linked:
             t_txt = linked[0]["text"]
-            self.status_lbl.config(text=f"🔗 할 일: {t_txt[:18]}{'…' if len(t_txt) > 18 else ''} · {when}",
-                                   cursor="hand2")
+            st = f"🔗 할 일: {t_txt[:18]}{'…' if len(t_txt) > 18 else ''} · {when}"
+            self._set_default_status(st)
+            self.status_lbl.config(cursor="hand2")
             self.status_lbl.bind("<Button-1>", lambda e: self.mgr.open_todo_sticky())
         else:
-            self.status_lbl.config(text=f"{when} · 자동 저장", cursor="")
+            self._set_default_status(f"{when} · 자동 저장 (Ctrl+S 즉시 저장)")
+            self.status_lbl.config(cursor="")
             self.status_lbl.unbind("<Button-1>")
         cur = self.text.get("1.0", "end-1c")
         try:
@@ -1031,7 +1162,7 @@ class StickyNoteWindow:
         tk.Label(self.mon_box, text="모니터", font=mini_f, bg=bg, fg=muted).pack(side="left", padx=(0, 4))
         for idx in range(len(mons)):
             active = idx == cur_mon
-            tk.Button(
+            m_btn = tk.Button(
                 self.mon_box, text=str(idx + 1),
                 font=mini_bold if active else mini_f,
                 relief="flat", bd=0, padx=6, pady=0, cursor="hand2",
@@ -1039,7 +1170,9 @@ class StickyNoteWindow:
                 fg="#ffffff" if active else fg,
                 activebackground=accent, activeforeground="#ffffff",
                 command=lambda i=idx: self.move_to_monitor(i),
-            ).pack(side="left", padx=(0, 3))
+            )
+            m_btn.pack(side="left", padx=(0, 3))
+            self._bind_tip(m_btn, f"모니터 {idx + 1}로 포스트잇 이동")
 
         btn_h = tk.Button(
             self.split_box, text="◫ 좌우▾", font=mini_f,
@@ -1048,6 +1181,7 @@ class StickyNoteWindow:
         )
         btn_h.configure(command=lambda b=btn_h: self._open_axis_split_menu(b, "h"))
         btn_h.pack(side="left", padx=(3, 0))
+        self._bind_tip(btn_h, "현재 모니터 좌우 2·3·4분할 배치")
 
         btn_v = tk.Button(
             self.split_box, text="⬓ 상하▾", font=mini_f,
@@ -1056,17 +1190,20 @@ class StickyNoteWindow:
         )
         btn_v.configure(command=lambda b=btn_v: self._open_axis_split_menu(b, "v"))
         btn_v.pack(side="left", padx=(3, 0))
+        self._bind_tip(btn_v, "현재 모니터 상하 2·3·4분할 배치")
 
-        for label, cmd in (
-            ("⊞ 2×2", lambda: self.split_current_monitor("q4")),
-            ("↺", self.restore_default_size),
+        for label, cmd, tip in (
+            ("⊞ 2×2", lambda: self.split_current_monitor("q4"), "현재 모니터 4분할 격자(2×2) 배치"),
+            ("↺", self.restore_default_size, "포스트잇 기본 크기로 되돌리기"),
         ):
-            tk.Button(
+            s_btn = tk.Button(
                 self.split_box, text=label, font=mini_f,
                 relief="flat", bd=0, padx=5, pady=0, cursor="hand2",
                 bg=bar_bg, fg=fg, activebackground=border, activeforeground="#ffffff",
                 command=cmd,
-            ).pack(side="left", padx=(3, 0))
+            )
+            s_btn.pack(side="left", padx=(3, 0))
+            self._bind_tip(s_btn, tip)
 
     def _open_axis_split_menu(self, widget, axis):
         """상단 '◫ 좌우▾' / '⬓ 상하▾' 클릭 시 2·3·4분할 + 개별 위치 스냅 드롭다운 표시."""
@@ -1384,6 +1521,9 @@ class StickyNoteWindow:
         m.add_cascade(label="현재 모니터 분할 배치", menu=sm)
         m.add_command(label="포스트잇 가지런히 정렬", command=self.mgr.arrange)
         if self.rec["kind"] == "todo":
+            done_cnt = sum(1 for it in self.app.todos.items if it.get("done"))
+            if done_cnt:
+                m.add_command(label=f"🧹 완료한 할 일 정리 ({done_cnt}개)", command=self._clear_done_todos)
             m.add_command(label="할 일 전체 창 열기...", command=lambda: self.app.open_window("todo"))
         else:
             m.add_command(label="메모 목록 창 열기...", command=lambda: self.app.open_window("memos"))

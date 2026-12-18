@@ -76,7 +76,7 @@ class ShortcutWindow(Window):
         body.pack(fill="both", expand=True)
 
         tk.Label(body, text="⌨ 전역 단축키", font=BOLD).pack(anchor="w")
-        tk.Label(body, text="어느 앱에서 작업 중이든 바로 열 수 있어요. '단축키 지정'에서 원하는 키로 바꿀 수 있어요.",
+        tk.Label(body, text="어느 앱에서 작업 중이든 바로 열 수 있어요. 항목 클릭 = 바로 실행 · 우클릭 = 단축키 변경",
                  font=SMALL, fg="#777777").pack(anchor="w", pady=(2, 8))
 
         self.grid_box = tk.Frame(body)
@@ -116,14 +116,25 @@ class ShortcutWindow(Window):
         fails = set(self.app.hotkeys.failed) if getattr(self.app, "hotkeys", None) else set()
         for i, (aid, _, desc) in enumerate(HOTKEY_DEFS):
             r, c = divmod(i, 2)
-            cell = tk.Frame(self.grid_box, pady=3, padx=4, bg=pal["bg"])
-            cell.grid(row=r, column=c, sticky="w", padx=(0, 18))
+            cell = tk.Frame(self.grid_box, pady=3, padx=4, bg=pal["bg"], cursor="hand2")
+            cell.grid(row=r, column=c, sticky="ew", padx=(0, 18))
             combo = bindings.get(aid, "")
             badge = combo or "(사용 안 함)"
             fg = pal["warn"] if aid in fails else (pal["muted"] if not combo else pal["chat_url"])
-            tk.Label(cell, text=badge, font=f_bold, width=16, anchor="w", bg=pal["bg"], fg=fg).pack(side="left")
+            b_lbl = tk.Label(cell, text=badge, font=f_bold, width=16, anchor="w", bg=pal["bg"], fg=fg, cursor="hand2")
+            b_lbl.pack(side="left")
             note = f"{desc} (충돌)" if aid in fails else desc
-            tk.Label(cell, text=note, font=f_body, anchor="w", bg=pal["bg"], fg=pal["fg"]).pack(side="left")
+            d_lbl = tk.Label(cell, text=note, font=f_body, anchor="w", bg=pal["bg"], fg=pal["fg"], cursor="hand2")
+            d_lbl.pack(side="left")
+            for w_part in (cell, b_lbl, d_lbl):
+                w_part.bind("<Button-1>", lambda e, a=aid: self._run_action(a))
+                w_part.bind("<Button-3>", lambda e: self.app.open_window("hotkeys"))
+            cell.bind("<Enter>", lambda e, parts=(cell, b_lbl, d_lbl): [p.configure(bg=pal["surface_alt"]) for p in parts])
+            cell.bind("<Leave>", lambda e, parts=(cell, b_lbl, d_lbl): [p.configure(bg=pal["bg"]) for p in parts])
+
+    def _run_action(self, aid):
+        if hasattr(self.app, "on_hotkey"):
+            self.app.on_hotkey(aid)
 
 
 class HotkeyConfigWindow(Window):
@@ -170,6 +181,8 @@ class HotkeyConfigWindow(Window):
         tk.Button(bar, text="저장", font=FONT, width=8, cursor="hand2", bg="#eef4ff",
                   command=self.save).pack(side="right", padx=(0, 6))
         w.bind("<KeyPress>", self.on_key)
+        w.bind("<Control-s>", lambda e: None if self.recording else self.save())
+        w.bind("<Control-Return>", lambda e: None if self.recording else self.save())
 
     def _refresh_btn(self, aid):
         pal = theme.palette(self.theme_mode())
@@ -331,6 +344,7 @@ class WelcomeWindow(Window):
                   command=self.finish).pack(side="right")
         tk.Button(bar, text="슈퍼 비서와 대화하기", font=FONT, cursor="hand2", bg="#eef4ff",
                   command=self.start_chat).pack(side="right", padx=(0, 8))
+        w.bind("<Return>", lambda e: self.finish())
 
     def finish(self):
         if not self.app.settings.get("welcomed"):
@@ -355,18 +369,24 @@ class HelpGuideWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(760, 720)
+        w.minsize(760, 560)
         outer = tk.Frame(w, padx=16, pady=12)
         outer.pack(fill="both", expand=True)
 
-        tk.Label(outer, text="📖 그림으로 보는 데스크톱 펫 · 포스트잇 사용법",
-                 font=("Malgun Gothic", 14, "bold")).pack(anchor="w")
-        tk.Label(outer, text="탭을 눌러 그림과 함께 핵심 기능을 한눈에 확인해 보세요.",
-                 font=SMALL, fg="#777777").pack(anchor="w", pady=(2, 8))
+        head = tk.Frame(outer)
+        head.pack(fill="x")
+        tk.Label(head, text="📖 그림으로 보는 데스크톱 펫 · 포스트잇 사용법",
+                 font=("Malgun Gothic", 14, "bold")).pack(side="left")
+        tk.Label(head, text="⌨ 1~4 · ←/→ 탭 전환 · 그림 클릭 = 바로 실행",
+                 font=SMALL, fg="#777777").pack(side="right", pady=(4, 0))
+        self._default_tip = "탭을 고르거나 그림 속 항목을 직접 클릭해 기능을 바로 실행해 보세요."
+        self.tip_lbl = tk.Label(outer, text=self._default_tip, font=SMALL, fg="#777777", anchor="w")
+        self.tip_lbl.pack(fill="x", pady=(2, 8))
 
         self.nb = ttk.Notebook(outer)
         self.nb.pack(fill="both", expand=True)
         self.canvases = []
+        self._scroll_canvases = []
 
         self._build_tab_pet()
         self._build_tab_sticky()
@@ -375,6 +395,10 @@ class HelpGuideWindow(Window):
 
         bar = tk.Frame(outer)
         bar.pack(fill="x", pady=(10, 0))
+        tk.Button(bar, text="◀ 이전 탭", font=SMALL, cursor="hand2",
+                  command=lambda: self.step_tab(-1)).pack(side="left", padx=(0, 4))
+        tk.Button(bar, text="다음 탭 ▶", font=SMALL, cursor="hand2",
+                  command=lambda: self.step_tab(1)).pack(side="left", padx=(0, 10))
         tk.Button(bar, text="단축키 · 조작 안내...", font=FONT, cursor="hand2",
                   command=lambda: self.app.open_window("shortcuts")).pack(side="left", padx=(0, 6))
         tk.Button(bar, text="통합 설정 열기", font=FONT, cursor="hand2",
@@ -384,17 +408,74 @@ class HelpGuideWindow(Window):
         tk.Button(bar, text="닫기", font=FONT, width=9, cursor="hand2",
                   command=self.close).pack(side="right")
 
+        for idx in range(4):
+            w.bind(str(idx + 1), lambda e, i=idx: self.select_tab(i))
+            w.bind(f"<Control-Key-{idx + 1}>", lambda e, i=idx: self.select_tab(i))
+        w.bind("<Left>", lambda e: self.step_tab(-1))
+        w.bind("<Right>", lambda e: self.step_tab(1))
+        w.bind("<Control-Tab>", lambda e: self.step_tab(1))
+        w.bind("<Control-Shift-Tab>", lambda e: self.step_tab(-1))
+        w.bind("<MouseWheel>", self._on_wheel)
+
+    def select_tab(self, idx):
+        tabs = self.nb.tabs()
+        if 0 <= idx < len(tabs):
+            self.nb.select(idx)
+        return "break"
+
+    def step_tab(self, delta):
+        tabs = self.nb.tabs()
+        if not tabs:
+            return "break"
+        cur = self.nb.index(self.nb.select())
+        self.nb.select((cur + delta) % len(tabs))
+        return "break"
+
+    def _on_wheel(self, e):
+        if not self.alive() or not self._scroll_canvases:
+            return
+        idx = self.nb.index(self.nb.select())
+        if 0 <= idx < len(self._scroll_canvases):
+            sc, inner = self._scroll_canvases[idx]
+            if inner.winfo_reqheight() > sc.winfo_height():
+                sc.yview_scroll(-1 if e.delta > 0 else 1, "units")
+
     def apply_theme(self):
         super().apply_theme()
+        pal = theme.palette(self.theme_mode())
+        for sc, inner in getattr(self, "_scroll_canvases", ()):
+            sc.configure(bg=pal["bg"])
+            inner.configure(bg=pal["bg"])
         self.redraw_diagrams()
 
     def _make_tab(self, title, draw_fn):
-        f = tk.Frame(self.nb, padx=14, pady=12)
-        self.nb.add(f, text=f"  {title}  ")
+        wrap = tk.Frame(self.nb)
+        self.nb.add(wrap, text=f"  {title}  ")
+        sc = tk.Canvas(wrap, highlightthickness=0, bd=0)
+        sb = tk.Scrollbar(wrap, orient="vertical", command=sc.yview)
+        sc.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        sc.pack(side="left", fill="both", expand=True)
+        f = tk.Frame(sc, padx=14, pady=12)
+        win_id = sc.create_window((0, 0), window=f, anchor="nw")
+        f.bind("<Configure>", lambda e, c=sc: c.configure(scrollregion=c.bbox("all")))
+        sc.bind("<Configure>", lambda e, c=sc, wid=win_id: c.itemconfigure(wid, width=e.width))
+        self._scroll_canvases.append((sc, f))
+
         cv = tk.Canvas(f, width=700, height=250, highlightthickness=1, bd=0)
         cv.pack(fill="x", pady=(0, 10))
         self.canvases.append((cv, draw_fn))
         return f
+
+    def _bind_hotspot(self, c, x0, y0, x1, y1, action, tip):
+        """그림(Canvas) 위의 특정 사각형 영역을 클릭·호버 가능하게 연결."""
+        tag = f"hs_{len(c.find_all())}"
+        c.create_rectangle(x0, y0, x1, y1, fill="", outline="", tags=(tag,))
+        c.tag_bind(tag, "<Enter>", lambda e, t=tip: (c.configure(cursor="hand2"),
+                                                     self.tip_lbl.configure(text=f"💡 클릭하면 바로 실행: {t}")))
+        c.tag_bind(tag, "<Leave>", lambda e: (c.configure(cursor=""),
+                                              self.tip_lbl.configure(text=self._default_tip)))
+        c.tag_bind(tag, "<Button-1>", lambda e: action())
 
     def _add_steps(self, parent, items):
         for badge, desc in items:
@@ -520,6 +601,13 @@ class HelpGuideWindow(Window):
         c.create_oval(556, 196, 570, 210, fill="#fff6d6", outline="#8a6d3b", width=2)
         c.create_line(566, 196, 584, 168, 606, 192, smooth=True, arrow="last", fill=p["ok"], width=2)
         c.create_text(589, 160, text="폴짝!", font=(fam, 8, "bold"), fill=p["ok"])
+        self._bind_hotspot(c, 36, 20, 476, 130, lambda: self.app.open_super_chat(), "슈퍼 비서 대화 창 열기")
+        self._bind_hotspot(c, 270, 144, 476, 226,
+                           lambda: hasattr(self.app, "sticky_open_todo") and self.app.sticky_open_todo(),
+                           "오늘 할 일 포스트잇 열기")
+        self._bind_hotspot(c, 500, 20, 678, 116,
+                           lambda: hasattr(self.app, "toggle_freeze") and self.app.toggle_freeze(),
+                           "펫 얼음(정지) / 다시 움직이기")
 
     def _draw_sticky_diagram(self, c, p, fam):
         f_b, f_s = (fam, 10, "bold"), (fam, 9)
@@ -585,6 +673,12 @@ class HelpGuideWindow(Window):
         c.create_rectangle(600, 168, 660, 192, fill="#e8f0fe", outline="#1d6fd6")
         c.create_text(630, 180, text="📋 복사", font=(fam, 8, "bold"), fill="#1a4f8a")
         c.create_text(414, 220, text="✓ 삭제 시 수정창·포스트잇 즉시 동기화", font=(fam, 8, "bold"), fill="#15803d", anchor="w")
+        self._bind_hotspot(c, 20, 14, 336, 236,
+                           lambda: hasattr(self.app, "sticky_open_todo") and self.app.sticky_open_todo(),
+                           "오늘 할 일 포스트잇 열기")
+        self._bind_hotspot(c, 402, 14, 680, 236,
+                           lambda: hasattr(self.app, "sticky_open_memos") and self.app.sticky_open_memos(),
+                           "메모 모음 포스트잇 열기")
 
     def _draw_split_diagram(self, c, p, fam):
         f_b, f_s = (fam, 10, "bold"), (fam, 9)
@@ -635,26 +729,34 @@ class HelpGuideWindow(Window):
                 for i, (dx0, y0, dx1, y1) in enumerate(coords):
                     c.create_rectangle(bx + dx0, y0, bx + dx1, y1, fill=cols[i], outline=bdr[i], width=2)
                     c.create_text(bx + (dx0 + dx1) / 2, (y0 + y1) / 2, text=f"{i + 1}/4", font=(fam, 8, "bold"), fill="#1a1a1a")
+        self._bind_hotspot(c, 28, 14, 672, 234,
+                           lambda: hasattr(self.app, "sticky_arrange") and self.app.sticky_arrange(),
+                           "바탕화면 포스트잇 가지런히 정렬하기")
 
     def _draw_keys_diagram(self, c, p, fam):
         f_b, f_s = (fam, 9, "bold"), (fam, 9)
+        bindings = self.app.hotkey_bindings() if hasattr(self.app, "hotkey_bindings") else prod.resolve_hotkeys()
         keys = [
-            ("Ctrl+Alt+C", "슈퍼 비서 대화"),
-            ("Ctrl+Alt+N", "새 포스트잇"),
-            ("Ctrl+Alt+M", "빠른 메모"),
-            ("Ctrl+Alt+L", "할 일 목록"),
-            ("Ctrl+Alt+X", "영역 캡처·OCR"),
-            ("Ctrl+Alt+P", "뽀모도로 집중"),
-            ("Ctrl+Alt+F", "펫 얼음/풀기"),
-            ("Ctrl+Alt+Space", "명령 팔레트"),
+            ("chat", "Ctrl+Alt+C", "슈퍼 비서 대화"),
+            ("sticky", "Ctrl+Alt+N", "새 포스트잇"),
+            ("memo", "Ctrl+Alt+M", "빠른 메모"),
+            ("todo", "Ctrl+Alt+L", "할 일 목록"),
+            ("capture", "Ctrl+Alt+X", "영역 캡처·OCR"),
+            ("pomo", "Ctrl+Alt+P", "뽀모도로 집중"),
+            ("freeze", "Ctrl+Alt+F", "펫 얼음/풀기"),
+            ("launcher", "Ctrl+Alt+Space", "명령 팔레트"),
         ]
-        for i, (combo, desc) in enumerate(keys):
+        for i, (aid, fallback, desc) in enumerate(keys):
+            combo = bindings.get(aid) or fallback
             r, col = divmod(i, 4)
             x0, y0 = 20 + col * 168, 22 + r * 66
             c.create_rectangle(x0, y0, x0 + 156, y0 + 54, fill=p["surface_alt"], outline=p["border"], width=2)
             c.create_rectangle(x0 + 8, y0 + 6, x0 + 148, y0 + 28, fill=p["accent_bg"], outline=p["accent"])
             c.create_text(x0 + 78, y0 + 17, text=combo, font=(fam, 8, "bold"), fill=p["accent_fg"])
             c.create_text(x0 + 78, y0 + 41, text=desc, font=f_s, fill=p["fg"])
+            self._bind_hotspot(c, x0, y0, x0 + 156, y0 + 54,
+                               lambda a=aid: hasattr(self.app, "on_hotkey") and self.app.on_hotkey(a),
+                               f"{desc} ({combo})")
 
         # 하단: 캡처 -> OCR -> 자동 복사 흐름
         c.create_rectangle(20, 166, 680, 232, fill=p["surface_alt"], outline=p["border"], width=2)
@@ -668,3 +770,6 @@ class HelpGuideWindow(Window):
             c.create_text(x0 + 93, 199, text=txt, font=f_b, fill="#111111")
         c.create_line(228, 199, 254, 199, arrow="last", fill=p["accent"], width=3)
         c.create_line(446, 199, 472, 199, arrow="last", fill=p["accent"], width=3)
+        self._bind_hotspot(c, 20, 166, 680, 232,
+                           lambda: hasattr(self.app, "start_capture") and self.app.start_capture(),
+                           "영역 선택 캡처 시작하기")

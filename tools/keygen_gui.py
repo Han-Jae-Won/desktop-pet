@@ -143,28 +143,32 @@ def issue_license(priv_path: str, mid: str, buyer: str = "", plan: str = "pro",
 
 
 def load_issued_log(log_file: str):
-    """issued_log.csv 를 최신순 dict 목록으로 읽어 반환."""
+    """issued_log.csv 를 최신순 dict 목록으로 읽어 반환 (엑셀 저장 CP949 호환)."""
     if not log_file or not os.path.isfile(log_file):
         return []
-    rows = []
-    try:
-        with open(log_file, "r", encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                if row and row.get("key"):
-                    rows.append({
-                        "issued_at": row.get("issued_at", ""),
-                        "mid": row.get("mid", ""),
-                        "buyer": row.get("buyer", ""),
-                        "plan": row.get("plan", ""),
-                        "exp": row.get("exp", ""),
-                        "max_runs": row.get("max_runs", "0"),
-                        "key": row.get("key", ""),
-                    })
-    except OSError:
-        return []
-    rows.reverse()
-    return rows
+    for enc in ("utf-8-sig", "cp949"):
+        rows = []
+        try:
+            with open(log_file, "r", encoding=enc, newline="") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    if row and row.get("key"):
+                        rows.append({
+                            "issued_at": row.get("issued_at", ""),
+                            "mid": row.get("mid", ""),
+                            "buyer": row.get("buyer", ""),
+                            "plan": row.get("plan", ""),
+                            "exp": row.get("exp", ""),
+                            "max_runs": row.get("max_runs", "0"),
+                            "key": row.get("key", ""),
+                        })
+            rows.reverse()
+            return rows
+        except UnicodeDecodeError:
+            continue
+        except (OSError, csv.Error):
+            return []
+    return []
 
 
 def format_buyer_message(key_str: str, mid: str, buyer: str = "", exp: str = "", max_runs: int = 0) -> str:

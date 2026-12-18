@@ -1701,7 +1701,10 @@ class Pet:
         m.add_command(label=f"{icon} {app.role_label(self)}".strip() + (f" — {bot.ROLES[self.role][1]}" if self.role in bot.ROLES
                       else " — 무엇이든 받아 담당을 불러요" if self.role == bot.SUPER else ""), state="disabled")
         m.add_separator()
-        m.add_command(label="대화하기", command=lambda: app.open_chat(self))
+        chat_hk = f"  ({app.hotkey_label('chat')})" if self.role == bot.SUPER and hasattr(app, "hotkey_label") and app.hotkey_label("chat") else ""
+        m.add_command(label="💬 대화하기" + chat_hk, command=lambda: app.open_chat(self))
+        lnch_hk = f"  ({app.hotkey_label('launcher')})" if hasattr(app, "hotkey_label") and app.hotkey_label("launcher") else ""
+        m.add_command(label="⚡ 빠른 실행 · 명령 팔레트..." + lnch_hk, command=lambda: app.open_window("launcher"))
         self.role_menu(m)
         m.add_separator()
         # ----- 이 친구
@@ -1801,6 +1804,7 @@ class Pet:
             fr.add_cascade(label="캐릭터 그룹", menu=sub3)
         m.add_cascade(label="친구", menu=fr)
         m.add_separator()
+        m.add_command(label="통합 설정...", command=lambda: app.open_window("settings"))
         m.add_command(label="이 친구 쉬게 하기", command=lambda: app.remove_pet(self))
         m.add_command(label="모두 종료", command=app.quit)
         self.menu = m
