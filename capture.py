@@ -485,12 +485,18 @@ class RegionPicker:
         self.rect = c.create_rectangle(0, 0, 0, 0, outline="#4fc3f7", width=2, state="hidden")
         self.bright_img = None
         self.label = c.create_text(-origin[0] + 30, -origin[1] + 30, anchor="nw", fill="white",
-                                   font=("Malgun Gothic", 13, "bold"), text="끌어서 캡처할 영역을 고르세요 (Esc 취소)")
+                                   font=("Malgun Gothic", 13, "bold"),
+                                   text="끌어서 영역 선택 · Space/Enter 전체 화면 · 우클릭/Esc 취소")
+        self.hline = c.create_line(0, 0, shot.width, 0, fill="#80d8ff", dash=(3, 3), state="hidden")
+        self.vline = c.create_line(0, 0, 0, shot.height, fill="#80d8ff", dash=(3, 3), state="hidden")
+        c.bind("<Motion>", self.hover)
         c.bind("<ButtonPress-1>", self.press)
         c.bind("<B1-Motion>", self.motion)
         c.bind("<ButtonRelease-1>", self.release)
         c.bind("<Button-3>", lambda e: self.finish(None))
         w.bind("<Escape>", lambda e: self.finish(None))
+        w.bind("<Return>", lambda e: self.finish(self.shot.copy()))
+        w.bind("<space>", lambda e: self.finish(self.shot.copy()))
         w.update_idletasks()
         w.focus_force()
         try:
@@ -501,7 +507,18 @@ class RegionPicker:
     def clamp(self, e):
         return min(max(e.x, 0), self.shot.width), min(max(e.y, 0), self.shot.height)
 
+    def hover(self, e):
+        if self.start or not self.done:
+            return
+        x, y = self.clamp(e)
+        self.canvas.coords(self.hline, 0, y, self.shot.width, y)
+        self.canvas.coords(self.vline, x, 0, x, self.shot.height)
+        self.canvas.itemconfigure(self.hline, state="normal")
+        self.canvas.itemconfigure(self.vline, state="normal")
+
     def press(self, e):
+        self.canvas.itemconfigure(self.hline, state="hidden")
+        self.canvas.itemconfigure(self.vline, state="hidden")
         self.start = self.clamp(e)
 
     def motion(self, e):
@@ -559,33 +576,75 @@ class CaptureWindow(Window):
         top.pack(fill="x")
         for text, cmd in (("영역 캡처", self.app.start_capture), ("전체 화면", lambda: self.app.start_capture(full=True)),
                           ("표시하기", self.markup), ("PDF로 저장...", self.pdf), ("텍스트 추출", self.read),
-                          ("복사", self.copy)):
-            tk.Button(top, text=text, font=BOLD if text == "영역 캡처" else FONT, command=cmd).pack(side="left", padx=(0, 6))
-        tk.Button(top, text="지우기", font=FONT, fg="#999999", command=self.remove).pack(side="right")
-        tk.Button(top, text="폴더", font=FONT, command=self.app.open_capture_folder).pack(side="right", padx=6)
+                          ("그림 복사", self.copy)):
+            tk.Button(top, text=text, font=BOLD if text == "영역 캡처" else FONT, cursor="hand2",
+                      command=cmd).pack(side="left", padx=(0, 6))
+        tk.Button(top, text="지우기", font=FONT, fg="#999999", cursor="hand2", command=self.remove).pack(side="right")
+        tk.Button(top, text="폴더", font=FONT, cursor="hand2", command=self.app.open_capture_folder).pack(side="right", padx=6)
         bottom = tk.Frame(w, padx=12)
         bottom.pack(side="bottom", fill="x", pady=(0, 12))
         bar = tk.Frame(bottom)
         bar.pack(fill="x")
         self.info = tk.Label(bar, font=SMALL, fg="#777777", anchor="w")
         self.info.pack(side="left", fill="x", expand=True)
-        for text, cmd in (("메모로", self.to_memo), ("글자 복사", self.copy_text)):
-            tk.Button(bar, text=text, font=SMALL, command=cmd).pack(side="right", padx=(6, 0))
+        for text, cmd in (("📌 포스트잇으로", self.to_sticky), ("메모로", self.to_memo), ("글자 복사", self.copy_text)):
+            tk.Button(bar, text=text, font=SMALL, cursor="hand2", command=cmd).pack(side="right", padx=(6, 0))
         self.auto_copy = tk.BooleanVar(master=w, value=self.app.settings.get("ocr_copy", True))
-        tk.Checkbutton(bar, text="뽑으면 바로 복사", font=SMALL, variable=self.auto_copy,
+        tk.Checkbutton(bar, text="뽑으면 바로 복사", font=SMALL, variable=self.auto_copy, cursor="hand2",
                        command=self.set_auto_copy).pack(side="right", padx=(6, 0))
         self.text = tk.Text(bottom, font=FONT, height=8, wrap="word")
         self.text.pack(fill="x", pady=(4, 0))
         mid = tk.Frame(w, padx=12)
         mid.pack(fill="both", expand=True, pady=(0, 6))
-        self.box = tk.Listbox(mid, font=SMALL, width=26, selectmode="extended", exportselection=False)
+        list_box = tk.Frame(mid)
+        list_box.pack(side="left", fill="y")
+        list_sb = tk.Scrollbar(list_box, orient="vertical")
+        list_sb.pack(side="right", fill="y")
+        self.box = tk.Listbox(list_box, font=SMALL, width=26, selectmode="extended", exportselection=False,
+                              yscrollcommand=list_sb.set)
         self.box.pack(side="left", fill="y")
+        list_sb.config(command=self.box.yview)
         self.box.bind("<<ListboxSelect>>", lambda e: self.preview())
         self.box.bind("<Double-Button-1>", lambda e: self.open())
+        self.box.bind("<Return>", lambda e: (self.read(), "break")[1])
+        self.box.bind("<Delete>", lambda e: (self.remove(), "break")[1])
+        self.box.bind("<Control-a>", lambda e: (self.box.select_set(0, "end"), self.preview(), "break")[2])
+        self.box.bind("<Control-A>", lambda e: (self.box.select_set(0, "end"), self.preview(), "break")[2])
+        self.box.bind("<Control-c>", lambda e: (self.copy(), "break")[1])
+        self.box.bind("<Control-C>", lambda e: (self.copy(), "break")[1])
+        self.box.bind("<Button-3>", self._popup_menu)
         self.pic = tk.Canvas(mid, bg="#eeeeee", highlightthickness=0, width=420, height=230)
         self.pic.pack(side="left", fill="both", expand=True, padx=(8, 0))
         self.pic.bind("<Configure>", lambda e: self.preview())
+        self.pic.bind("<Double-Button-1>", lambda e: self.markup())
+        self.pic.bind("<Button-3>", self._popup_menu)
+        w.bind("<Control-m>", lambda e: (self.markup(), "break")[1])
+        w.bind("<Control-M>", lambda e: (self.markup(), "break")[1])
+        w.bind("<Control-p>", lambda e: (self.pdf(), "break")[1])
+        w.bind("<Control-P>", lambda e: (self.pdf(), "break")[1])
         self.refresh()
+        self.box.focus_set()
+
+    def apply_theme(self):
+        super().apply_theme()
+        import theme
+        pal = theme.palette(self.theme_mode())
+        if hasattr(self, "pic"):
+            self.pic.configure(bg=pal["surface_alt"])
+
+    def _popup_menu(self, e):
+        m = tk.Menu(self.win, tearoff=0)
+        m.add_command(label="🔎 텍스트 추출 (Enter)", command=self.read)
+        m.add_command(label="✏ 표시하기 (Ctrl+M / 미리보기 더블클릭)", command=self.markup)
+        m.add_command(label="📋 그림 복사 (Ctrl+C)", command=self.copy)
+        m.add_command(label="📄 PDF로 저장... (Ctrl+P)", command=self.pdf)
+        m.add_command(label="🖼 원본 열기 (목록 더블클릭)", command=self.open)
+        m.add_separator()
+        m.add_command(label="🗑 휴지통으로 보내기 (Del)", command=self.remove)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
 
     def selected(self):
         return [self.paths[i] for i in self.box.curselection()]
@@ -613,9 +672,11 @@ class CaptureWindow(Window):
             return
         try:
             with Image.open(sel[0]) as im:
+                iw, ih = im.size
                 im = im.convert("RGB")
         except OSError:
             return
+        self.say(f"캡처 {len(self.paths)}장 · {len(sel)}장 선택 ({iw}×{ih}) · Enter=OCR · 미리보기 더블클릭=표시하기")
         im.thumbnail((max(50, self.pic.winfo_width() - 8), max(50, self.pic.winfo_height() - 8)))
         self.photo = ImageTk.PhotoImage(im, master=self.win)
         self.pic.create_image(self.pic.winfo_width() // 2, self.pic.winfo_height() // 2, image=self.photo)
@@ -698,13 +759,26 @@ class CaptureWindow(Window):
     def to_memo(self):
         text = self.text.get("1.0", "end").strip()
         if not text:
+            self.say("저장할 추출 글자가 없어요.")
             return
         limit = self.app.memos.MAX_LEN
         if len(text) > limit:
             self.say(f"메모는 {limit}자까지예요. (지금 {len(text)}자)")
             return
         self.app.memo_add(text)
-        self.say("메모에 저장했어요.")
+        self.say("✓ 메모에 저장했어요.")
+
+    def to_sticky(self):
+        text = self.text.get("1.0", "end").strip()
+        if not text:
+            self.say("포스트잇에 붙일 추출 글자가 없어요.")
+            return
+        limit = self.app.memos.MAX_LEN
+        if hasattr(self.app, "sticky_new_memo"):
+            self.app.sticky_new_memo(text=text[:limit])
+            self.say("✓ 바탕화면 새 포스트잇으로 붙였어요!")
+        else:
+            self.to_memo()
 
     def remove(self):
         sel = self.need()
@@ -723,27 +797,37 @@ class MarkupWindow:
         self.app, self.path, self.saved = app, path, saved
         with Image.open(path) as im:
             self.orig = im.convert("RGB")
-        self.ops, self.cur = [], None                # [(도구, 색, [(x, y) 원본 좌표])]
-        self.tool, self.color = "pen", self.COLORS[0][0]
+        self.ops, self.redo_ops, self.cur = [], [], None    # [(도구, 색, 굵기배수, [(x, y) 원본 좌표])]
+        self.tool, self.color, self.thick_mult = "pen", self.COLORS[0][0], 1.0
         w = self.win = tk.Toplevel(app.root)
-        w.title("캡처에 표시하기")
-        w.protocol("WM_DELETE_WINDOW", self.close)
+        w.title("캡처에 표시하기 (1~4 도구 · Ctrl+Z/Y 실행 취소/복구 · Ctrl+S 저장)")
+        w.protocol("WM_DELETE_WINDOW", self.close_if_safe)
         bar = tk.Frame(w, padx=8, pady=6)
         bar.pack(fill="x")
         self.tool_btns = {}
-        for key, label in self.TOOLS:
-            b = tk.Button(bar, text=label, font=FONT, width=6, command=lambda k=key: self.set_tool(k))
+        for idx, (key, label) in enumerate(self.TOOLS, 1):
+            b = tk.Button(bar, text=f"{idx}.{label}", font=FONT, width=7, cursor="hand2",
+                          command=lambda k=key: self.set_tool(k))
             b.pack(side="left", padx=(0, 4))
             self.tool_btns[key] = b
-        tk.Frame(bar, width=12).pack(side="left")
+        tk.Frame(bar, width=8).pack(side="left")
         self.color_btns = {}
         for c, label in self.COLORS:
-            b = tk.Button(bar, bg=c, width=2, relief="raised", command=lambda c=c: self.set_color(c))
+            b = tk.Button(bar, bg=c, width=2, relief="raised", cursor="hand2", command=lambda c=c: self.set_color(c))
             b.pack(side="left", padx=1)
             self.color_btns[c] = b
-        tk.Button(bar, text="저장", font=BOLD, command=self.save).pack(side="right")
-        tk.Button(bar, text="복사", font=FONT, command=self.copy).pack(side="right", padx=4)
-        tk.Button(bar, text="되돌리기 (Ctrl+Z)", font=FONT, command=self.undo).pack(side="right", padx=4)
+        tk.Frame(bar, width=8).pack(side="left")
+        self.thick_btns = {}
+        for mult, lb in ((0.7, "가늘게"), (1.0, "보통"), (1.8, "굵게")):
+            tb = tk.Button(bar, text=lb, font=SMALL, cursor="hand2",
+                           command=lambda m=mult: self.set_thickness(m))
+            tb.pack(side="left", padx=1)
+            self.thick_btns[mult] = tb
+        tk.Button(bar, text="저장 (Ctrl+S)", font=BOLD, cursor="hand2", command=self.save).pack(side="right")
+        tk.Button(bar, text="복사 (Ctrl+C)", font=FONT, cursor="hand2", command=self.copy).pack(side="right", padx=4)
+        tk.Button(bar, text="모두 지우기", font=SMALL, cursor="hand2", command=self.clear_ops).pack(side="right", padx=2)
+        tk.Button(bar, text="↪ 다시", font=SMALL, cursor="hand2", command=self.redo).pack(side="right", padx=2)
+        tk.Button(bar, text="↩ 되돌리기", font=SMALL, cursor="hand2", command=self.undo).pack(side="right", padx=2)
         # 화면에 맞게 줄여서 보여 줌
         sw, sh = w.winfo_screenwidth() - 120, w.winfo_screenheight() - 200
         self.scale = min(1.0, sw / self.orig.width, sh / self.orig.height)
@@ -753,12 +837,31 @@ class MarkupWindow:
         self.canvas.bind("<ButtonPress-1>", self.press)
         self.canvas.bind("<B1-Motion>", self.drag)
         self.canvas.bind("<ButtonRelease-1>", self.release)
+        for idx, (key, _) in enumerate(self.TOOLS, 1):
+            w.bind(str(idx), lambda e, k=key: self.set_tool(k))
         w.bind("<Control-z>", lambda e: self.undo())
-        w.bind("<Escape>", lambda e: self.close())
+        w.bind("<Control-Z>", lambda e: self.undo())
+        w.bind("<Control-y>", lambda e: self.redo())
+        w.bind("<Control-Y>", lambda e: self.redo())
+        w.bind("<Control-Shift-Z>", lambda e: self.redo())
+        w.bind("<Control-Shift-z>", lambda e: self.redo())
+        w.bind("<Control-s>", lambda e: self.save())
+        w.bind("<Control-S>", lambda e: self.save())
+        w.bind("<Control-c>", lambda e: self.copy())
+        w.bind("<Control-C>", lambda e: self.copy())
+        w.bind("<Escape>", lambda e: self.close_if_safe())
+        import theme
+        mode = app.theme_mode() if hasattr(app, "theme_mode") else "high_contrast_dark"
+        sc = app.font_scale() if hasattr(app, "font_scale") else "large"
+        fam = app.font_family() if hasattr(app, "font_family") else "auto"
+        theme.apply_window(w, mode, sc, fam)
+        for c, b in self.color_btns.items():
+            b.configure(bg=c, activebackground=c)
         self.set_tool("pen")
         self.set_color(self.color)
+        self.set_thickness(1.0)
         self.render()
-        prod.center_on_primary(w)
+        prod.center_on_cursor(w)
         w.focus_force()
 
     def alive(self):
@@ -767,11 +870,21 @@ class MarkupWindow:
         except tk.TclError:
             return False
 
+    def close_if_safe(self):
+        if self.ops and not messagebox.askyesno("표시하기", "그린 표시를 저장하지 않고 닫을까요?", parent=self.win):
+            return
+        self.close()
+
     def close(self):
         try:
             self.win.destroy()
         except tk.TclError:
             pass
+
+    def set_thickness(self, mult):
+        self.thick_mult = mult
+        for key, b in self.thick_btns.items():
+            b.config(relief="sunken" if key == mult else "raised")
 
     def set_tool(self, k):
         self.tool = k
@@ -788,12 +901,12 @@ class MarkupWindow:
                 max(0, min(self.orig.height - 1, e.y / self.scale)))
 
     def press(self, e):
-        self.cur = (self.tool, self.color, [self.to_img(e)])
+        self.cur = (self.tool, self.color, self.thick_mult, [self.to_img(e)])
 
     def drag(self, e):
         if not self.cur:
             return
-        pts = self.cur[2]
+        pts = self.cur[3]
         p = self.to_img(e)
         if self.cur[0] in ("pen", "mark"):
             pts.append(p)
@@ -805,27 +918,44 @@ class MarkupWindow:
         if not self.cur:
             return
         self.drag(e)
-        tool, color, pts = self.cur
+        tool, color, mult, pts = self.cur
         self.cur = None
         if len(pts) >= 2 and (abs(pts[-1][0] - pts[0][0]) + abs(pts[-1][1] - pts[0][1]) > 3 or tool in ("pen", "mark")):
-            self.ops.append((tool, color, pts))
+            self.ops.append((tool, color, mult, pts))
+            self.redo_ops.clear()
         self.render()
 
     def undo(self):
         if self.ops:
-            self.ops.pop()
+            self.redo_ops.append(self.ops.pop())
             self.render()
 
-    def width(self):
-        return max(3, round(min(self.orig.size) / 220))
+    def redo(self):
+        if self.redo_ops:
+            self.ops.append(self.redo_ops.pop())
+            self.render()
+
+    def clear_ops(self):
+        if self.ops:
+            self.redo_ops.extend(reversed(self.ops))
+            self.ops.clear()
+            self.render()
+
+    def width(self, mult=1.0):
+        return max(2, round(min(self.orig.size) / 220 * mult))
 
     def draw_ops(self, img):
         from PIL import ImageDraw
         base = img.convert("RGBA")
         over = Image.new("RGBA", base.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(over)
-        lw = self.width()
-        for tool, color, pts in self.ops + ([self.cur] if self.cur else []):
+        for item in self.ops + ([self.cur] if self.cur else []):
+            if len(item) == 4:
+                tool, color, mult, pts = item
+            else:
+                tool, color, pts = item
+                mult = 1.0
+            lw = self.width(mult)
             rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
             if tool == "pen":
                 d.line(pts, fill=rgb + (255,), width=lw, joint="curve")

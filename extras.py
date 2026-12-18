@@ -69,9 +69,24 @@ class TimeboxWindow(Window):
                                 highlightthickness=1, highlightbackground="#dddddd")
         self.canvas.pack()
         self.canvas.bind("<Button-1>", self.on_canvas_click)
+        self.canvas.bind("<Button-3>", self.on_canvas_rclick)
+        self.canvas.bind("<Double-Button-1>", self.on_canvas_dblclick)
+        bar = tk.Frame(left)
+        bar.pack(anchor="w", fill="x", pady=(10, 0))
+        self.undo_btn = tk.Button(bar, text="↩ 삭제 되돌리기", font=SMALL, state="disabled",
+                                  cursor="hand2", command=self.undo_remove)
+        self.undo_btn.pack(side="left")
+        w.bind("<Control-z>", lambda e: self.undo_remove())
+        w.bind("<Control-Z>", lambda e: self.undo_remove())
+        self._deleted_blocks = []
         self.drag = None                          # (글, 할 일 id)
         self.ghost = None
         self.picked = None
+        self.refresh()
+        self.new.focus_set()
+
+    def apply_theme(self):
+        super().apply_theme()
         self.refresh()
 
     # ----- 자료
@@ -111,33 +126,47 @@ class TimeboxWindow(Window):
             chip.bind("<ButtonPress-1>", lambda e, d=(text, tid): self.start_drag(e, d))
             chip.bind("<B1-Motion>", self.move_drag)
             chip.bind("<ButtonRelease-1>", self.end_drag)
+        import theme
+        pal = theme.palette(self.theme_mode())
+        dark = self.is_dark()
         c = self.canvas
+        c.configure(bg=pal["surface"], highlightbackground=pal["border"])
         c.delete("all")
         rows = (self.END - self.START) // self.ROW
         for r in range(rows + 1):
             y = self.TOP + r * self.ROW_H
             minute = self.START + r * self.ROW
             c.create_line(self.LEFT, y, self.LEFT + self.WIDTH, y,
-                          fill="#e0e0e0" if minute % 60 else "#bdbdbd")
+                          fill=pal["border"] if minute % 60 == 0 else pal["surface_alt"])
             if minute % 60 == 0 and r < rows:
                 c.create_text(self.LEFT - 6, y + 2, text=min_to_hm(minute), anchor="ne", font=SMALL,
-                              fill="#777777")
+                              fill=pal["muted"])
         for i, b in enumerate(self.blocks()):
             s = hm_to_min(b["start"])
             y0 = self.TOP + (s - self.START) / self.ROW * self.ROW_H
             y1 = y0 + b["minutes"] / self.ROW * self.ROW_H
-            color = "#d7ccff" if b.get("todo") else "#ffe0a3"
-            rect = c.create_rectangle(self.LEFT + 3, y0 + 1, self.LEFT + self.WIDTH - 3, y1 - 1,
-                                      fill=color, outline="#9c89d9", tags=(f"b{i}",))
-            c.create_text(self.LEFT + 10, y0 + 4, anchor="nw", tags=(f"b{i}",), font=SMALL,
+            if dark:
+                color = "#312e81" if b.get("todo") else "#78350f"
+                bdr = "#818cf8" if b.get("todo") else "#f59e0b"
+                txt_fg = "#ffffff"
+            else:
+                color = "#d7ccff" if b.get("todo") else "#ffe0a3"
+                bdr = "#9c89d9"
+                txt_fg = "#1a1a1a"
+            c.create_rectangle(self.LEFT + 3, y0 + 1, self.LEFT + self.WIDTH - 3, y1 - 1,
+                               fill=color, outline=bdr, tags=(f"b{i}",))
+            c.create_text(self.LEFT + 10, y0 + 4, anchor="nw", tags=(f"b{i}",), font=SMALL, fill=txt_fg,
                           text=f"{b['start']}~{min_to_hm(s + b['minutes'])}  {b['text']}",
                           width=self.WIDTH - 20)
             c.tag_bind(f"b{i}", "<Button-1>", lambda e, i=i: self.block_menu(e, i))
+            c.tag_bind(f"b{i}", "<Button-3>", lambda e, i=i: self.block_menu(e, i))
         lt = time.localtime()
         now_m = lt.tm_hour * 60 + lt.tm_min
         if self.START <= now_m <= self.END:
             y = self.TOP + (now_m - self.START) / self.ROW * self.ROW_H
             c.create_line(self.LEFT - 4, y, self.LEFT + self.WIDTH, y, fill="#e53935", width=2)
+        if hasattr(self, "undo_btn"):
+            self.undo_btn.config(state="normal" if self._deleted_blocks else "disabled")
 
     # ----- 끌어다 놓기
     def start_drag(self, e, d):
@@ -182,17 +211,57 @@ class TimeboxWindow(Window):
                 d, self.picked = self.picked, None
                 self.put_block(minute, *d)
 
+    def on_canvas_rclick(self, e):
+        if not self.canvas.find_withtag("current"):
+            self.on_canvas_dblclick(e)
+
+    def on_canvas_dblclick(self, e):
+        """빈 시간표 칸을 더블클릭(또는 우클릭)하면 그 시각에 바로 새 일정을 추가."""
+        if self.canvas.find_withtag("current"):
+            return
+        minute = self.slot_at(e.x_root, e.y_root)
+        if minute is None:
+            return
+        txt = simpledialog.askstring("새 일정 추가", f"{min_to_hm(minute)} 에 시작할 일정을 적어 주세요:", parent=self.win)
+        if txt and txt.strip():
+            self.put_block(minute, txt.strip(), None)
+
     def block_menu(self, e, i):
         b = self.blocks()[i]
         m = tk.Menu(self.win, tearoff=0)
         for mins in (30, 60, 90, 120, 180):
-            m.add_radiobutton(label=f"{mins}분", command=lambda mins=mins: self.set_len(i, mins),
-                              value=mins, variable=tk.IntVar(value=b["minutes"]))
+            mark = "✓ " if b["minutes"] == mins else "   "
+            m.add_command(label=f"{mark}{mins}분", command=lambda mins=mins: self.set_len(i, mins))
         m.add_separator()
-        m.add_command(label="지금 뽀모도로 시작", command=lambda: self.app.start_block_pomo(b))
-        m.add_command(label="삭제", command=lambda: self.remove(i))
-        m.tk_popup(e.x_root, e.y_root)
+        m.add_command(label="▲ 30분 앞당기기", command=lambda: self.shift_block(i, -30))
+        m.add_command(label="▼ 30분 늦추기", command=lambda: self.shift_block(i, 30))
+        m.add_command(label="✎ 일정 이름 수정...", command=lambda: self.rename_block(i))
+        m.add_separator()
+        m.add_command(label="▶ 지금 뽀모도로 시작", command=lambda: self.app.start_block_pomo(b))
+        m.add_command(label="🗑 삭제 (Ctrl+Z 되돌리기)", command=lambda: self.remove(i))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
         return "break"
+
+    def shift_block(self, i, delta):
+        b = self.blocks()[i]
+        nxt = max(self.START, min(self.END - 30, hm_to_min(b["start"]) + delta))
+        b["start"] = min_to_hm(nxt)
+        self.blocks().sort(key=lambda x: x["start"])
+        self.app.journal.save()
+        self.app.after_timebox_change()
+        self.refresh()
+
+    def rename_block(self, i):
+        b = self.blocks()[i]
+        txt = simpledialog.askstring("일정 수정", "일정 이름을 고쳐 주세요:", initialvalue=b["text"], parent=self.win)
+        if txt and txt.strip():
+            b["text"] = txt.strip()
+            self.app.journal.save()
+            self.app.after_timebox_change()
+            self.refresh()
 
     def set_len(self, i, mins):
         self.blocks()[i]["minutes"] = mins
@@ -200,10 +269,22 @@ class TimeboxWindow(Window):
         self.refresh()
 
     def remove(self, i):
+        self._deleted_blocks.append(dict(self.blocks()[i]))
         del self.blocks()[i]
         self.app.journal.save()
         self.app.after_timebox_change()
         self.refresh()
+
+    def undo_remove(self):
+        if not self._deleted_blocks:
+            return "break"
+        b = self._deleted_blocks.pop()
+        self.blocks().append(b)
+        self.blocks().sort(key=lambda x: x["start"])
+        self.app.journal.save()
+        self.app.after_timebox_change()
+        self.refresh()
+        return "break"
 
 
 # ================================================================ 5. 습관 ======
@@ -229,6 +310,15 @@ class HabitStore:
     def delete(self, hid):
         self.items = [i for i in self.items if i["id"] != hid]
         self.save()
+
+    def rename(self, hid, new_name):
+        it = self.get(hid)
+        clean = (new_name or "").strip()[:40]
+        if it and clean:
+            it["name"] = clean
+            self.save()
+            return True
+        return False
 
     def get(self, hid):
         return next((i for i in self.items if i["id"] == hid), None)
@@ -267,17 +357,24 @@ class HabitWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(420, 200)
+        w.minsize(460, 230)
+        self._deleted_habits = []
         top = tk.Frame(w, padx=12, pady=10)
         top.pack(fill="x")
         self.entry = tk.Entry(top, font=FONT)
         self.entry.pack(side="left", fill="x", expand=True, ipady=3)
         self.entry.bind("<Return>", lambda e: self.add())
-        tk.Button(top, text="습관 추가", font=FONT, command=self.add).pack(side="left", padx=(6, 0))
+        tk.Button(top, text="습관 추가", font=FONT, cursor="hand2", command=self.add).pack(side="left", padx=(6, 0))
+        self.undo_btn = tk.Button(top, text="↩ 되돌리기", font=SMALL, state="disabled", cursor="hand2",
+                                  command=self.undo_delete)
+        self.undo_btn.pack(side="left", padx=(6, 0))
         self.rows = tk.Frame(w, padx=12, pady=4)
         self.rows.pack(fill="both", expand=True)
-        tk.Label(w, text="오늘 했으면 체크! 저녁까지 안 하면 친구가 살짝 알려 줘요. (●: 최근 7일)",
-                 font=SMALL, fg="#777777", padx=12, pady=8).pack(anchor="w")
+        self.footer = tk.Label(w, text="오늘 했으면 체크! 더블클릭=이름 수정 · Ctrl+Z=삭제 되돌리기 (●: 최근 7일)",
+                               font=SMALL, fg="#777777", padx=12, pady=8, anchor="w")
+        self.footer.pack(fill="x")
+        w.bind("<Control-z>", lambda e: self.undo_delete())
+        w.bind("<Control-Z>", lambda e: self.undo_delete())
         self.refresh()
         self.entry.focus_set()
 
@@ -288,6 +385,31 @@ class HabitWindow(Window):
             self.entry.delete(0, "end")
             self.refresh()
 
+    def rename_habit(self, hid):
+        it = self.app.habits.get(hid)
+        if not it:
+            return
+        txt = simpledialog.askstring("습관 이름 수정", "습관 이름을 고쳐 주세요 (연속 기록은 그대로 유지돼요):",
+                                     initialvalue=it["name"], parent=self.win)
+        if txt and self.app.habits.rename(hid, txt):
+            self.refresh()
+
+    def delete_habit(self, hid):
+        it = self.app.habits.get(hid)
+        if it:
+            self._deleted_habits.append(dict(it, days=list(it["days"])))
+            self.app.habits.delete(hid)
+            self.refresh()
+
+    def undo_delete(self):
+        if not self._deleted_habits:
+            return "break"
+        it = self._deleted_habits.pop()
+        self.app.habits.items.append(it)
+        self.app.habits.save()
+        self.refresh()
+        return "break"
+
     def refresh(self):
         if not self.alive():
             return
@@ -296,19 +418,32 @@ class HabitWindow(Window):
         hs = self.app.habits
         if not hs.items:
             tk.Label(self.rows, text="예: 운동 30분, 책 10쪽, 영양제", font=FONT, fg="#999999").pack(anchor="w")
+        done_cnt = 0
         for it in hs.items:
             row = tk.Frame(self.rows, pady=2)
             row.pack(fill="x")
-            var = tk.BooleanVar(value=hs.done_today(it))
-            tk.Checkbutton(row, text=it["name"], variable=var, font=FONT, anchor="w",
-                           command=lambda i=it["id"]: self.app.habit_toggle(i)).pack(side="left")
-            tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999",
-                      command=lambda i=it["id"]: (hs.delete(i), self.refresh())).pack(side="right")
+            is_done = hs.done_today(it)
+            if is_done:
+                done_cnt += 1
+            var = tk.BooleanVar(value=is_done)
+            cb = tk.Checkbutton(row, text=it["name"], variable=var, font=FONT, anchor="w", cursor="hand2",
+                                command=lambda i=it["id"]: self.app.habit_toggle(i))
+            cb.pack(side="left")
+            cb.bind("<Double-Button-1>", lambda e, i=it["id"]: (self.rename_habit(i), "break")[1])
+            tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999", cursor="hand2",
+                      command=lambda i=it["id"]: self.delete_habit(i)).pack(side="right")
+            tk.Button(row, text="✎", font=SMALL, relief="flat", fg="#777777", cursor="hand2",
+                      command=lambda i=it["id"]: self.rename_habit(i)).pack(side="right")
             dots = "".join("●" if today_str(time.time() - k * 86400) in it["days"] else "○"
                            for k in range(6, -1, -1))
             tk.Label(row, text=dots, font=SMALL, fg="#6d5ba8").pack(side="right", padx=6)
             s = hs.streak(it)
             tk.Label(row, text=f"연속 {s}일" if s else "", font=SMALL, fg="#e0533f").pack(side="right")
+        if hasattr(self, "undo_btn"):
+            self.undo_btn.config(state="normal" if self._deleted_habits else "disabled")
+        if hasattr(self, "footer"):
+            prog = f"오늘 {done_cnt}/{len(hs.items)} 완료 · " if hs.items else ""
+            self.footer.config(text=f"{prog}✎ 이름 수정(기록 유지) · Ctrl+Z 삭제 되돌리기 (●: 최근 7일)")
 
 
 # ================================================================ 6. 회의 메모 ==
@@ -325,8 +460,9 @@ class MeetingPrompt(Window):
         tk.Label(body, text=f"{self.app.meeting_label()} — 회의 메모를 쓸까요?", font=FONT).pack(anchor="w")
         row = tk.Frame(body)
         row.pack(anchor="e", pady=(8, 0))
-        tk.Button(row, text="메모 열기", font=FONT, command=self.open_notes).pack(side="left", padx=4)
-        tk.Button(row, text="괜찮아요", font=FONT, command=self.close).pack(side="left")
+        tk.Button(row, text="메모 열기", font=FONT, cursor="hand2", command=self.open_notes).pack(side="left", padx=4)
+        tk.Button(row, text="괜찮아요", font=FONT, cursor="hand2", command=self.close).pack(side="left")
+        w.bind("<Return>", lambda e: self.open_notes())
         w.after(20000, self.close)
 
     def open_notes(self):
@@ -396,8 +532,11 @@ class FollowupWindow(Window):
             self.entries.append(e)
         row = tk.Frame(body)
         row.pack(anchor="e", pady=(10, 0))
-        tk.Button(row, text="저장", font=FONT, width=8, command=self.submit).pack(side="left", padx=4)
-        tk.Button(row, text="후속 할 일 없음", font=FONT, command=self.skip).pack(side="left")
+        tk.Button(row, text="저장", font=FONT, width=8, cursor="hand2", command=self.submit).pack(side="left", padx=4)
+        tk.Button(row, text="후속 할 일 없음", font=FONT, cursor="hand2", command=self.skip).pack(side="left")
+        w.bind("<Control-Return>", lambda e: self.submit())
+        for ent in self.entries:
+            ent.bind("<Return>", lambda e: self.submit())
         self.entries[0].focus_set()
 
     def submit(self):
@@ -432,16 +571,22 @@ class WorksetWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(460, 240)
+        w.minsize(520, 260)
+        self._deleted_workset = []
         top = tk.Frame(w, padx=12, pady=10)
         top.pack(fill="x")
         for text, cmd in (("프로그램/파일", self.add_file), ("폴더", self.add_folder), ("웹 주소", self.add_url)):
-            tk.Button(top, text="+ " + text, font=FONT, command=cmd).pack(side="left", padx=(0, 6))
-        tk.Button(top, text="지금 모두 열기", font=BOLD, command=self.app.open_workset).pack(side="right")
+            tk.Button(top, text="+ " + text, font=FONT, cursor="hand2", command=cmd).pack(side="left", padx=(0, 6))
+        self.undo_btn = tk.Button(top, text="↩ 되돌리기", font=SMALL, state="disabled", cursor="hand2",
+                                  command=self.undo_remove)
+        self.undo_btn.pack(side="left", padx=(2, 0))
+        tk.Button(top, text="▶ 지금 모두 열기", font=BOLD, cursor="hand2", command=self.app.open_workset).pack(side="right")
         self.rows = tk.Frame(w, padx=12, pady=4)
         self.rows.pack(fill="both", expand=True)
-        tk.Label(w, text="Ctrl+Alt+W 로 언제든 열 수 있고, 출근하면 친구가 먼저 권해요.", font=SMALL,
+        tk.Label(w, text="항목 클릭/▶ = 개별 실행 · ✎ 이름 수정 · ↑↓ 순서 변경 · Ctrl+Z 삭제 되돌리기", font=SMALL,
                  fg="#777777", padx=12, pady=8).pack(anchor="w")
+        w.bind("<Control-z>", lambda e: self.undo_remove())
+        w.bind("<Control-Z>", lambda e: self.undo_remove())
         self.refresh()
 
     def items(self):
@@ -477,15 +622,55 @@ class WorksetWindow(Window):
         for i, it in enumerate(self.items()):
             row = tk.Frame(self.rows, pady=2)
             row.pack(fill="x")
-            tk.Label(row, text=it["name"], font=BOLD, width=14, anchor="w").pack(side="left")
-            tk.Label(row, text=it["target"][:46], font=SMALL, fg="#777777", anchor="w").pack(side="left")
-            tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999",
+            tk.Button(row, text="▶", font=SMALL, relief="flat", fg="#1a5fb4", cursor="hand2",
+                      command=lambda t=it["target"]: launch(t)).pack(side="left", padx=(0, 4))
+            nlb = tk.Label(row, text=it["name"], font=BOLD, width=14, anchor="w", cursor="hand2")
+            nlb.pack(side="left")
+            nlb.bind("<Double-Button-1>", lambda e, t=it["target"]: launch(t))
+            tk.Label(row, text=it["target"][:44], font=SMALL, fg="#777777", anchor="w").pack(side="left", fill="x", expand=True)
+            tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999", cursor="hand2",
                       command=lambda i=i: self.remove(i)).pack(side="right")
+            tk.Button(row, text="↓", font=SMALL, relief="flat", cursor="hand2",
+                      state="normal" if i + 1 < len(self.items()) else "disabled",
+                      command=lambda i=i: self.move_item(i, 1)).pack(side="right")
+            tk.Button(row, text="↑", font=SMALL, relief="flat", cursor="hand2",
+                      state="normal" if i > 0 else "disabled",
+                      command=lambda i=i: self.move_item(i, -1)).pack(side="right")
+            tk.Button(row, text="✎", font=SMALL, relief="flat", fg="#777777", cursor="hand2",
+                      command=lambda i=i: self.rename_item(i)).pack(side="right")
+        if hasattr(self, "undo_btn"):
+            self.undo_btn.config(state="normal" if self._deleted_workset else "disabled")
+
+    def rename_item(self, i):
+        it = self.items()[i]
+        txt = simpledialog.askstring("이름 바꾸기", "표시할 이름을 적어 주세요:", initialvalue=it["name"], parent=self.win)
+        if txt and txt.strip():
+            it["name"] = txt.strip()[:30]
+            self.app.save_settings()
+            self.refresh()
+
+    def move_item(self, i, delta):
+        j = i + delta
+        items = self.items()
+        if 0 <= j < len(items):
+            items[i], items[j] = items[j], items[i]
+            self.app.save_settings()
+            self.refresh()
 
     def remove(self, i):
+        self._deleted_workset.append((i, dict(self.items()[i])))
         del self.items()[i]
         self.app.save_settings()
         self.refresh()
+
+    def undo_remove(self):
+        if not self._deleted_workset:
+            return "break"
+        idx, item = self._deleted_workset.pop()
+        self.items().insert(min(idx, len(self.items())), item)
+        self.app.save_settings()
+        self.refresh()
+        return "break"
 
 
 # ================================================================ 8. 빠른 실행 ==
@@ -635,27 +820,57 @@ class LauncherWindow(Window):
         self.commands = app_commands(self.app)
         body = tk.Frame(w, padx=12, pady=10)
         body.pack()
+        top = tk.Frame(body)
+        top.pack(fill="x")
         self.q = tk.StringVar()
-        e = tk.Entry(body, textvariable=self.q, font=("Malgun Gothic", 13), width=38)
-        e.pack(fill="x", ipady=4)
-        self.box = tk.Listbox(body, font=FONT, height=10, activestyle="none")
+        self.entry = e = tk.Entry(top, textvariable=self.q, font=("Malgun Gothic", 13), width=38)
+        e.pack(side="left", fill="x", expand=True, ipady=4)
+        tk.Button(top, text="✕", font=SMALL, width=2, relief="flat", fg="#999999", cursor="hand2",
+                  command=lambda: (self.q.set(""), e.focus_set())).pack(side="left", padx=(4, 0))
+        self.box = tk.Listbox(body, font=FONT, height=10, activestyle="none", cursor="hand2")
         self.box.pack(fill="x", pady=(6, 0))
-        tk.Label(body, text="프로그램·앱 명령·초성(ㅋㅊ, ㅅㅈ) 검색 · ↑↓ 이동 · Enter 실행 · Esc 닫기",
+        tk.Label(body, text="초성(ㅋㅊ, ㅅㅈ) 검색 · ↑↓ 이동 · Enter/클릭/Alt+1~9 바로 실행 · Esc 비우기/닫기",
                  font=SMALL, fg="#777777").pack(anchor="w", pady=(5, 0))
         self.q.trace_add("write", lambda *_: self.update())
         e.bind("<Down>", lambda ev: self.move(1))
         e.bind("<Up>", lambda ev: self.move(-1))
         e.bind("<Return>", lambda ev: self.run())
-        self.box.bind("<Double-Button-1>", lambda ev: self.run())
+        e.bind("<Escape>", self._on_escape)
+        self.box.bind("<Return>", lambda ev: self.run())
+        self.box.bind("<ButtonRelease-1>", lambda ev: self.run())
+        for n in range(1, 10):
+            w.bind(f"<Alt-Key-{n}>", lambda ev, idx=n - 1: self.run_index(idx))
         self.results = []
         self.update()
         e.focus_set()
 
+    def _on_escape(self, _e=None):
+        if self.q.get():
+            self.q.set("")
+            return "break"
+        self.close()
+        return "break"
+
+    def _cmd_hotkey_hint(self, target):
+        if not target.startswith("cmd:") or not hasattr(self.app, "hotkey_bindings"):
+            return ""
+        aid_map = {
+            "cmd:chat": "chat", "cmd:pomo": "pomo", "cmd:todo": "todo", "cmd:memo": "memo",
+            "cmd:sticky_new": "sticky", "cmd:capture": "capture", "cmd:reminder": "reminder",
+            "cmd:timebox": "timebox", "cmd:stats": "stats", "cmd:clip": "clip",
+            "cmd:workset": "workset", "cmd:shortcuts": "shortcuts", "cmd:visible": "visible",
+            "cmd:freeze": "freeze",
+        }
+        aid = aid_map.get(target)
+        hk = self.app.hotkey_bindings().get(aid, "") if aid else ""
+        return f"  ({hk})" if hk else ""
+
     def update(self):
         self.results = self.app.launcher.search(self.q.get(), n=10, commands=self.commands)
         self.box.delete(0, "end")
-        for it in self.results:
-            self.box.insert("end", "  " + it["name"])
+        for idx, it in enumerate(self.results):
+            num = f"{idx + 1}. " if idx < 9 else "   "
+            self.box.insert("end", f" {num}{it['name']}{self._cmd_hotkey_hint(it['target'])}")
         if self.results:
             self.box.selection_set(0)
 
@@ -663,10 +878,17 @@ class LauncherWindow(Window):
         if not self.results:
             return "break"
         cur = (self.box.curselection() or (0,))[0]
-        nxt = max(0, min(len(self.results) - 1, cur + d))
+        nxt = (cur + d) % len(self.results)
         self.box.selection_clear(0, "end")
         self.box.selection_set(nxt)
         self.box.see(nxt)
+        return "break"
+
+    def run_index(self, idx):
+        if 0 <= idx < len(self.results):
+            self.box.selection_clear(0, "end")
+            self.box.selection_set(idx)
+            self.run()
         return "break"
 
     def run(self):
@@ -818,6 +1040,12 @@ class Clipboard:
     def clear(self):
         self.items = []
 
+    def delete_one(self, text, is_pinned=False):
+        if is_pinned:
+            self.unpin(text)
+        else:
+            self.items = [i for i in self.items if i["text"] != text]
+
 
 class ClipWindow(Window):
     """Ctrl+Alt+V: 골라서 원래 창에 다시 붙여 넣기 (Shift+Enter 는 복사만)."""
@@ -827,56 +1055,116 @@ class ClipWindow(Window):
     def build(self):
         self.prev = user32.GetForegroundWindow()          # 붙여 넣을 원래 창
         w = self.win
-        w.resizable(False, False)
+        w.minsize(540, 420)
         body = tk.Frame(w, padx=10, pady=10)
-        body.pack()
+        body.pack(fill="both", expand=True)
+        top = tk.Frame(body)
+        top.pack(fill="x", pady=(0, 6))
+        tk.Label(top, text="🔎 검색", font=SMALL).pack(side="left")
+        self.q_var = tk.StringVar(master=w)
+        self.q_entry = tk.Entry(top, textvariable=self.q_var, font=FONT)
+        self.q_entry.pack(side="left", fill="x", expand=True, padx=(6, 4))
+        tk.Button(top, text="✕", font=SMALL, width=2, relief="flat", fg="#999999", cursor="hand2",
+                  command=lambda: (self.q_var.set(""), self.box.focus_set())).pack(side="left")
         self.status = tk.Label(body, font=SMALL, fg="#b05000", anchor="w")
         self.status.pack(fill="x")
-        self.box = tk.Listbox(body, font=FONT, width=56, height=12, activestyle="none")
-        self.box.pack()
-        self.fill()
+        self.box = tk.Listbox(body, font=FONT, width=58, height=10, activestyle="none")
+        self.box.pack(fill="both", expand=True)
+        self.preview_txt = tk.Text(body, font=SMALL, height=4, wrap="word", state="disabled", relief="groove", bd=1)
+        self.preview_txt.pack(fill="x", pady=(6, 0))
         row = tk.Frame(body)
         row.pack(fill="x", pady=(6, 0))
-        tk.Label(row, text="Enter 붙여 넣기 · Shift+Enter 복사만 · Esc 닫기", font=SMALL,
+        tk.Label(row, text="Enter 붙여 넣기 · Shift+Enter 복사만 · Del 삭제 · Ctrl+F 검색", font=SMALL,
                  fg="#777777").pack(side="left")
-        tk.Button(row, text="기록 지우기", font=SMALL,
+        tk.Button(row, text="기록 지우기", font=SMALL, cursor="hand2",
                   command=lambda: (self.app.clip.clear(), self.fill())).pack(side="right")
-        self.pause_btn = tk.Button(row, font=SMALL, command=self.toggle_pause)
+        self.pause_btn = tk.Button(row, font=SMALL, cursor="hand2", command=self.toggle_pause)
         self.pause_btn.pack(side="right", padx=4)
-        self.pin_btn = tk.Button(row, text="고정", font=SMALL, command=self.toggle_pin)
-        self.pin_btn.pack(side="right")
+        tk.Button(row, text="📝 메모로", font=SMALL, cursor="hand2",
+                  command=self.save_to_memo).pack(side="right", padx=(0, 4))
+        self.del_btn = tk.Button(row, text="삭제", font=SMALL, cursor="hand2", command=self.delete_selected)
+        self.del_btn.pack(side="right", padx=(0, 4))
+        self.pin_btn = tk.Button(row, text="고정", font=SMALL, cursor="hand2", command=self.toggle_pin)
+        self.pin_btn.pack(side="right", padx=(0, 4))
+        self._filtered_rows = []
+        self.q_var.trace_add("write", lambda *_: (self.fill(), self.update_buttons()))
+        self.q_entry.bind("<Down>", lambda e: (self.box.focus_set(), "break")[1])
+        self.q_entry.bind("<Return>", self.pick)
+        self.q_entry.bind("<Escape>", self._on_q_escape)
         self.box.bind("<<ListboxSelect>>", lambda e: self.update_buttons())
-        self.update_buttons()
         self.box.bind("<Return>", self.pick)
         self.box.bind("<Double-Button-1>", self.pick)
+        self.box.bind("<Delete>", lambda e: self.delete_selected())
+        w.bind("<Control-f>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-F>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-p>", lambda e: (self.toggle_pin(), "break")[1])
+        w.bind("<Control-P>", lambda e: (self.toggle_pin(), "break")[1])
+        self.fill()
+        self.update_buttons()
         self.box.focus_set()
 
+    def _on_q_escape(self, _e=None):
+        if self.q_var.get():
+            self.q_var.set("")
+            return "break"
+        self.close()
+        return "break"
+
     def rows(self):
-        """목록 순서대로 (글, 고정인가)"""
+        """현재 검색 조건에 맞는 목록 순서대로 [(글, 고정인가)]"""
         c = self.app.clip
-        return [(s["text"], True) for s in c.snippets] + [(i["text"], False) for i in c.items] if c else []
+        if not c:
+            return []
+        all_rows = [(s["text"], True) for s in c.snippets] + [(i["text"], False) for i in c.items]
+        q = getattr(self, "q_var", None)
+        q_str = q.get().strip().casefold() if q else ""
+        if q_str:
+            all_rows = [r for r in all_rows if q_str in r[0].casefold()]
+        return all_rows
 
     def fill(self, keep=0):
         self.box.delete(0, "end")
         c = self.app.clip
+        q_str = self.q_var.get().strip().casefold() if hasattr(self, "q_var") else ""
+        shown = []
         for s in c.snippets:
+            if q_str and q_str not in s["text"].casefold():
+                continue
+            shown.append((s["text"], True))
             one = " ".join(s["text"].split())
             self.box.insert("end", f" 📌  {one[:62] + ('…' if len(one) > 62 else '')}")
             self.box.itemconfig("end", fg="#8a4b00")
         for it in c.items:
+            if q_str and q_str not in it["text"].casefold():
+                continue
+            shown.append((it["text"], False))
             one = " ".join(it["text"].split())
             self.box.insert("end", f" {time.strftime('%H:%M', time.localtime(it['time']))}  "
                                    f"{one[:60] + ('…' if len(one) > 60 else '')}")
-        if self.rows():
-            self.box.selection_set(min(keep, len(self.rows()) - 1))
+        self._filtered_rows = shown
+        if shown:
+            self.box.selection_set(min(keep, len(shown) - 1))
         else:
-            self.box.insert("end", "  아직 기록이 없어요" if self.app.settings["clip_on"]
-                            else "  클립보드 기록이 꺼져 있어요 (트레이 → 설정에서 켜기)")
+            msg = f"  '{self.q_var.get().strip()}' 검색 결과가 없어요" if q_str else (
+                "  아직 기록이 없어요" if self.app.settings["clip_on"]
+                else "  클립보드 기록이 꺼져 있어요 (트레이 → 설정에서 켜기)")
+            self.box.insert("end", msg)
         if c.paused():
             self.status.config(text=f"기록을 멈췄어요 ({time.strftime('%H:%M', time.localtime(c.paused_until))}까지). "
                                     "이 동안 복사한 글은 남지 않아요.")
         else:
             self.status.config(text="")
+        self._update_preview()
+
+    def _update_preview(self):
+        if not hasattr(self, "preview_txt"):
+            return
+        sel = self.selected()
+        self.preview_txt.config(state="normal")
+        self.preview_txt.delete("1.0", "end")
+        if sel:
+            self.preview_txt.insert("1.0", sel[0][:1000])
+        self.preview_txt.config(state="disabled")
 
     def selected(self):
         rows = self.rows()
@@ -888,7 +1176,26 @@ class ClipWindow(Window):
     def update_buttons(self):
         sel = self.selected()
         self.pin_btn.config(text="고정 풀기" if sel and sel[1] else "고정", state="normal" if sel else "disabled")
+        if hasattr(self, "del_btn"):
+            self.del_btn.config(state="normal" if sel else "disabled")
         self.pause_btn.config(text="기록 다시 시작" if self.app.clip.paused() else "10분 멈춤")
+        self._update_preview()
+
+    def delete_selected(self):
+        sel = self.selected()
+        if not sel:
+            return
+        idx = (self.box.curselection() or (0,))[0]
+        self.app.clip.delete_one(sel[0], is_pinned=sel[1])
+        self.fill(max(0, idx - 1))
+        self.update_buttons()
+
+    def save_to_memo(self):
+        sel = self.selected()
+        if not sel or not hasattr(self.app, "memo_add"):
+            return
+        self.app.memo_add(sel[0][:self.app.memos.MAX_LEN])
+        self.status.config(text="✓ 선택한 클립보드 글을 메모에 저장했어요!")
 
     def toggle_pin(self):
         sel = self.selected()
@@ -1028,9 +1335,17 @@ class DownloadsWindow(Window):
                  font=FONT, justify="left").pack(anchor="w")
         tk.Label(body, text="지울 파일을 고르세요 (큰 순서). 휴지통으로 가니까 되살릴 수 있어요.",
                  font=SMALL, fg="#777777").pack(anchor="w", pady=(6, 2))
+        sel_bar = tk.Frame(body)
+        sel_bar.pack(fill="x", pady=(0, 4))
+        tk.Button(sel_bar, text="전체 선택", font=SMALL, cursor="hand2",
+                  command=lambda: self._set_all(True)).pack(side="left", padx=(0, 4))
+        tk.Button(sel_bar, text="선택 해제", font=SMALL, cursor="hand2",
+                  command=lambda: self._set_all(False)).pack(side="left")
+        self.sel_info = tk.Label(sel_bar, text="선택 0개", font=SMALL, fg="#1a5fb4")
+        self.sel_info.pack(side="right")
         box = tk.Frame(body)
         box.pack(fill="both", expand=True)
-        canvas = tk.Canvas(box, highlightthickness=0, height=240)
+        self.canvas = canvas = tk.Canvas(box, highlightthickness=0, height=240)
         sb = tk.Scrollbar(box, orient="vertical", command=canvas.yview)
         rows = tk.Frame(canvas)
         rows.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -1038,19 +1353,32 @@ class DownloadsWindow(Window):
         canvas.configure(yscrollcommand=sb.set)
         canvas.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        w.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         self.vars = []
         for p, size, mtime in old:
             v = tk.BooleanVar(value=False)
             self.vars.append(v)
-            tk.Checkbutton(rows, variable=v, font=SMALL, anchor="w",
-                           text=f"{fmt_size(size):>8}   {time.strftime('%Y-%m-%d', time.localtime(mtime))}   "
-                                f"{os.path.basename(p)[:50]}").pack(anchor="w")
+            cb = tk.Checkbutton(rows, variable=v, font=SMALL, anchor="w", cursor="hand2",
+                                command=self._update_sel_info,
+                                text=f"{fmt_size(size):>8}   {time.strftime('%Y-%m-%d', time.localtime(mtime))}   "
+                                     f"{os.path.basename(p)[:50]}")
+            cb.pack(anchor="w")
+            cb.bind("<Double-Button-1>", lambda e, fp=p: (launch(fp), "break")[1])
         if not old:
             tk.Label(rows, text="30일 넘은 파일이 없어요. 깔끔해요!", font=FONT, fg="#888888").pack(anchor="w")
         row = tk.Frame(body)
         row.pack(fill="x", pady=(8, 0))
-        tk.Button(row, text="폴더 열기", font=FONT, command=lambda: launch(self.path)).pack(side="left")
-        tk.Button(row, text="선택한 파일 휴지통으로", font=FONT, command=self.trash).pack(side="right")
+        tk.Button(row, text="폴더 열기", font=FONT, cursor="hand2", command=lambda: launch(self.path)).pack(side="left")
+        tk.Button(row, text="선택한 파일 휴지통으로", font=FONT, cursor="hand2", command=self.trash).pack(side="right")
+
+    def _set_all(self, val):
+        for v in self.vars:
+            v.set(val)
+        self._update_sel_info()
+
+    def _update_sel_info(self):
+        picked = [s for (_, s, _), v in zip(self.old, self.vars) if v.get()]
+        self.sel_info.config(text=f"선택 {len(picked)}개 · {fmt_size(sum(picked))}" if picked else "선택 0개")
 
     def trash(self):
         picked = [(p, s) for (p, s, _), v in zip(self.old, self.vars) if v.get()]
@@ -1084,12 +1412,18 @@ class BackupWindow(Window):
         self.box = tk.Listbox(body, font=FONT, width=54, height=10, activestyle="none")
         self.box.pack()
         self.box.bind("<Double-Button-1>", lambda e: self.restore())
+        self.box.bind("<Return>", lambda e: self.restore())
+        self.status_lbl = tk.Label(body, text=" ", font=SMALL, fg="#1e8e48", anchor="w")
+        self.status_lbl.pack(fill="x", pady=(4, 0))
         row = tk.Frame(body)
-        row.pack(fill="x", pady=(8, 0))
-        tk.Button(row, text="지금 백업", font=FONT, command=self.make).pack(side="left")
-        tk.Button(row, text="폴더 열기", font=FONT, command=self.open_folder).pack(side="left", padx=6)
-        tk.Button(row, text="골라서 되살리기", font=FONT, command=self.restore).pack(side="right")
+        row.pack(fill="x", pady=(4, 0))
+        tk.Button(row, text="지금 백업 (Ctrl+S)", font=FONT, cursor="hand2", command=self.make).pack(side="left")
+        tk.Button(row, text="폴더 열기", font=FONT, cursor="hand2", command=self.open_folder).pack(side="left", padx=6)
+        tk.Button(row, text="골라서 되살리기", font=FONT, cursor="hand2", command=self.restore).pack(side="right")
+        w.bind("<Control-s>", lambda e: (self.make(), "break")[1])
+        w.bind("<Control-S>", lambda e: (self.make(), "break")[1])
         self.refresh()
+        self.box.focus_set()
 
     def refresh(self):
         self.items = self.backup.list_backups()
@@ -1110,6 +1444,8 @@ class BackupWindow(Window):
         self.refresh()
         if not p:
             messagebox.showinfo(self.title, "백업할 기록이 아직 없어요.", parent=self.win)
+        elif hasattr(self, "status_lbl"):
+            self.status_lbl.config(text=f"✓ 지금 백업을 새로 저장했어요! ({time.strftime('%H:%M:%S')})")
 
     def open_folder(self):
         os.makedirs(self.backup.BACKUP_DIR, exist_ok=True)

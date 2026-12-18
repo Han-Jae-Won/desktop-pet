@@ -340,10 +340,20 @@ class ProgramWindow(Window):
         self.form = None
         top = tk.Frame(w, padx=12, pady=10)
         top.pack(fill="x")
-        tk.Button(top, text="+ 프로그램 등록", font=BOLD, command=self.add).pack(side="left")
-        tk.Button(top, text="+ 쉘 명령 등록", font=FONT, command=lambda: self.open_form(kind="shell")).pack(side="left", padx=6)
-        self.call = tk.Button(top, text="실행 담당 부르기 (펫 +1)", font=FONT, command=self.call_pet)
-        tk.Label(w, text="실행 담당이나 슈퍼 비서에게 '이름 실행' 이라고 말하면 켜 줘요. 예: 메모장 실행\n"
+        tk.Button(top, text="+ 프로그램 등록", font=BOLD, cursor="hand2", command=self.add).pack(side="left")
+        tk.Button(top, text="+ 쉘 명령 등록", font=FONT, cursor="hand2",
+                  command=lambda: self.open_form(kind="shell")).pack(side="left", padx=6)
+        self.call = tk.Button(top, text="실행 담당 부르기 (펫 +1)", font=FONT, cursor="hand2", command=self.call_pet)
+        find = tk.Frame(w, padx=12)
+        find.pack(fill="x", pady=(0, 4))
+        tk.Label(find, text="🔎 검색", font=SMALL).pack(side="left")
+        self.q_var = tk.StringVar(master=w)
+        self.q_entry = tk.Entry(find, textvariable=self.q_var, font=SMALL, width=24)
+        self.q_entry.pack(side="left", padx=(6, 4))
+        tk.Button(find, text="✕", font=SMALL, width=2, relief="flat", fg="#999999", cursor="hand2",
+                  command=lambda: self.q_var.set("")).pack(side="left")
+        self.q_var.trace_add("write", lambda *_: self.refresh())
+        tk.Label(w, text="더블클릭/▶ = 바로 실행 · '이름 실행'이라고 펫에게 말해도 켜 줘요.\n"
                          "★ 기본 프로그램은 실행 담당 펫을 오른쪽 클릭하면 바로 켜져요 (메뉴는 Shift+오른쪽 클릭).",
                  font=SMALL, fg="#777777", padx=12, justify="left").pack(anchor="w")
         box = tk.Frame(w, padx=12, pady=8)
@@ -358,6 +368,14 @@ class ProgramWindow(Window):
         sb.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
         w.bind("<MouseWheel>", self.on_wheel)
+        w.bind("<Control-f>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-F>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-n>", lambda e: (self.add(), "break")[1])
+        w.bind("<Control-N>", lambda e: (self.add(), "break")[1])
+        self.refresh()
+
+    def apply_theme(self):
+        super().apply_theme()
         self.refresh()
 
     def on_wheel(self, e):
@@ -401,32 +419,43 @@ class ProgramWindow(Window):
             self.call.pack_forget()
         else:
             self.call.pack(side="right")
+        import theme
+        pal = theme.palette(self.theme_mode())
+        f_bold = theme.font_spec("bold", self.font_scale(), self.font_family(), self.win)
+        f_small = theme.font_spec("small", self.font_scale(), self.font_family(), self.win)
         for c in self.rows.winfo_children():
             c.destroy()
-        items = self.app.programs.items
+        q = self.q_var.get().strip().casefold() if hasattr(self, "q_var") else ""
+        items = [it for it in self.app.programs.items
+                 if not q or q in it["name"].casefold() or q in ProgramStore.describe(it).casefold()]
         if not items:
-            tk.Label(self.rows, text="아직 등록한 프로그램이 없어요. '+ 프로그램 등록'을 눌러 보세요.",
-                     font=FONT, fg="#888888").pack(anchor="w", pady=10)
+            msg = f"'{self.q_var.get().strip()}' 검색 결과가 없어요." if q else "아직 등록한 프로그램이 없어요. '+ 프로그램 등록'을 눌러 보세요."
+            tk.Label(self.rows, text=msg, font=FONT, bg=pal["bg"], fg=pal["muted"]).pack(anchor="w", pady=10)
         for n, it in enumerate(items, 1):
-            row = tk.Frame(self.rows, pady=3)
+            row = tk.Frame(self.rows, pady=3, bg=pal["bg"])
             row.pack(fill="x")
-            tk.Button(row, text="▶ 실행", font=SMALL, fg="#2e7d32",
+            tk.Button(row, text="▶ 실행", font=f_small, bg=pal["btn_bg"], fg=pal["ok"], cursor="hand2",
                       command=lambda it=it: self.run(it)).pack(side="left", padx=(0, 8))
             for text, cmd in (("✕", lambda it=it: self.remove(it)), ("수정", lambda it=it: self.open_form(it))):
-                tk.Button(row, text=text, font=SMALL, relief="flat", fg="#777777",
+                tk.Button(row, text=text, font=f_small, relief="flat", bg=pal["bg"], fg=pal["muted"], cursor="hand2",
                           command=cmd).pack(side="right")
             is_def = bool(it.get("default"))
-            tk.Button(row, text="★ 기본" if is_def else "☆ 기본으로", font=SMALL, relief="flat",
-                      fg="#e0a800" if is_def else "#999999",
+            tk.Button(row, text="★ 기본" if is_def else "☆ 기본으로", font=f_small, relief="flat", bg=pal["bg"],
+                      fg="#f59e0b" if is_def else pal["muted"], cursor="hand2",
                       command=lambda it=it, d=is_def: self.set_default(None if d else it["id"])).pack(side="right")
-            tk.Label(row, text=f"{n}. {it['name']}" + ("  ★" if is_def else ""), font=BOLD, anchor="w",
-                     fg="#8a5a00" if is_def else "black").pack(side="left")
+            nlb = tk.Label(row, text=f"{n}. {it['name']}" + ("  ★" if is_def else ""), font=f_bold, anchor="w",
+                           bg=pal["bg"], fg="#f59e0b" if is_def else pal["fg"], cursor="hand2")
+            nlb.pack(side="left")
             bad = ProgramStore.broken(it)
             where = ProgramStore.describe(it)
-            tk.Label(row, text=bad or (where if len(where) <= 52 else where[:51] + "…" if it.get("kind") == "shell"
-                                       else "…" + where[-51:]),
-                     font=SMALL, fg="#c62828" if bad else "#1565c0" if it.get("kind") == "shell" else "#999999",
-                     anchor="w").pack(side="left", padx=8)
+            dlb = tk.Label(row, text=bad or (where if len(where) <= 52 else where[:51] + "…" if it.get("kind") == "shell"
+                                             else "…" + where[-51:]),
+                           font=f_small, bg=pal["bg"],
+                           fg=pal["warn"] if bad else pal["chat_url"] if it.get("kind") == "shell" else pal["muted"],
+                           anchor="w", cursor="hand2")
+            dlb.pack(side="left", padx=8)
+            for part in (nlb, dlb):
+                part.bind("<Double-Button-1>", lambda e, it=it: self.run(it))
 
 
 # ---------------------------------------------------------------- bash 출력 창 --
@@ -442,11 +471,21 @@ class BashWindow(Window):
         top.pack(fill="x")
         self.head = tk.Label(top, font=BOLD, anchor="w", justify="left")
         self.head.pack(side="left", fill="x", expand=True)
-        self.stop_btn = tk.Button(top, text="멈추기", font=FONT, command=self.app.stop_bash)
+        self.stop_btn = tk.Button(top, text="멈추기", font=FONT, cursor="hand2", command=self.app.stop_bash)
         self.stop_btn.pack(side="right")
-        tk.Button(top, text="복사", font=FONT, command=self.copy).pack(side="right", padx=6)
+        tk.Button(top, text="지우기", font=FONT, cursor="hand2", command=self.clear_output).pack(side="right", padx=(6, 0))
+        tk.Button(top, text="복사", font=FONT, cursor="hand2", command=self.copy).pack(side="right", padx=(6, 0))
+        cmd_bar = tk.Frame(w, padx=12, pady=8)
+        cmd_bar.pack(side="bottom", fill="x")
+        tk.Label(cmd_bar, text="$", font=BOLD).pack(side="left", padx=(0, 6))
+        self.cmd_entry = tk.Entry(cmd_bar, font=("Consolas", 11))
+        self.cmd_entry.pack(side="left", fill="x", expand=True, ipady=2)
+        self.cmd_entry.bind("<Return>", lambda e: self.run_direct())
+        self.cmd_entry.bind("<Up>", lambda e: self._hist_step(-1))
+        self.cmd_entry.bind("<Down>", lambda e: self._hist_step(1))
+        tk.Button(cmd_bar, text="실행", font=FONT, cursor="hand2", command=self.run_direct).pack(side="left", padx=(6, 0))
         box = tk.Frame(w, padx=12)
-        box.pack(fill="both", expand=True, pady=(0, 12))
+        box.pack(fill="both", expand=True)
         sb = tk.Scrollbar(box, orient="vertical")
         sb.pack(side="right", fill="y")
         self.text = tk.Text(box, font=("Consolas", 11), bg="#070a10", fg="#f7fbff", insertbackground="#f7fbff",
@@ -454,6 +493,11 @@ class BashWindow(Window):
         self.text._terminal = True
         self.text.pack(side="left", fill="both", expand=True)
         sb.config(command=self.text.yview)
+        self.text.bind("<Button-3>", self._popup_menu)
+        w.bind("<Control-l>", lambda e: (self.clear_output(), "break")[1])
+        w.bind("<Control-L>", lambda e: (self.clear_output(), "break")[1])
+        self._cmd_history = []
+        self._hist_pos = None
         self.job = None
 
     def apply_theme(self):
@@ -508,3 +552,55 @@ class BashWindow(Window):
     def copy(self):
         self.win.clipboard_clear()
         self.win.clipboard_append(self.text.get("1.0", "end-1c"))
+        prev = self.head.cget("text")
+        self.head.config(text="✓ 출력을 클립보드에 복사했어요")
+        self.win.after(1600, lambda: self.alive() and self.head.config(text=prev))
+
+    def clear_output(self):
+        self.text.config(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.config(state="disabled")
+        self.head.config(text="화면을 비웠어요")
+
+    def _popup_menu(self, e):
+        m = tk.Menu(self.win, tearoff=0)
+        try:
+            sel = self.text.get("sel.first", "sel.last") if self.text.tag_ranges("sel") else ""
+        except tk.TclError:
+            sel = ""
+        if sel:
+            m.add_command(label="📋 선택한 출력 복사",
+                          command=lambda s=sel: (self.win.clipboard_clear(), self.win.clipboard_append(s)))
+        m.add_command(label="📋 전체 출력 복사", command=self.copy)
+        m.add_command(label="🧹 화면 비우기 (Ctrl+L)", command=self.clear_output)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _hist_step(self, delta):
+        if not self._cmd_history:
+            return "break"
+        pos = len(self._cmd_history) if self._hist_pos is None else self._hist_pos
+        self._hist_pos = max(0, min(len(self._cmd_history), pos + delta))
+        self.cmd_entry.delete(0, "end")
+        if self._hist_pos < len(self._cmd_history):
+            self.cmd_entry.insert(0, self._cmd_history[self._hist_pos])
+        return "break"
+
+    def run_direct(self):
+        cmd = self.cmd_entry.get().strip()
+        if not cmd or not hasattr(self.app, "start_bash"):
+            return
+        bad = shell.risky(cmd)
+        if bad and not messagebox.askyesno("위험할 수 있는 명령", f"{bad}\n\n정말 실행할까요?\n$ {cmd}", parent=self.win):
+            return
+        self._cmd_history.append(cmd)
+        self._hist_pos = None
+        self.cmd_entry.delete(0, "end")
+        pet = (self.app.role_pet("run") or self.app.super_pet() or (self.app.pets[0] if self.app.pets else None))
+        msg = self.app.start_bash(cmd, pet)
+        if getattr(self.app, "bash_job", None):
+            self.start(self.app.bash_job)
+        else:
+            self.head.config(text=msg)

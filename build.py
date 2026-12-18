@@ -48,5 +48,23 @@ if os.path.isdir(OCR_MODELS):
                 "scipy", "pandas", "matplotlib", "pyarrow", "numba", "llvmlite", "lxml", "IPython",
                 "sympy", "sklearn", "skimage", "jinja2", "pytest"):
         args += ["--exclude-module", mod]
+# 실행 중인 DesktopPets.exe 가 있으면 삭제 대신 .old 로 이름만 비켜 두어 빌드 실패 방지
+DIST_DIR = os.path.join(HERE, "dist")
+TARGET_EXE = os.path.join(DIST_DIR, "DesktopPets.exe")
+OLD_EXE = TARGET_EXE + ".old"
+if os.path.exists(OLD_EXE):
+    try:
+        os.remove(OLD_EXE)
+    except OSError:
+        pass
+if os.path.exists(TARGET_EXE):
+    try:
+        os.remove(TARGET_EXE)
+    except PermissionError:
+        try:
+            os.replace(TARGET_EXE, OLD_EXE)
+        except OSError:
+            pass
+
 subprocess.check_call(args + [os.path.join(HERE, "pet.pyw")])
 print("\n완료:", os.path.join(HERE, "dist", "DesktopPets.exe"))

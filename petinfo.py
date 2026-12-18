@@ -61,12 +61,43 @@ class PetInfoWindow(Window):
         if what:
             tk.Label(right, text=what, font=FONT, wraplength=300, justify="left").pack(anchor="w", pady=(2, 0))
         days = max(1, int((time.time() - p.born) // 86400) + 1)
-        state = [s for s, on in (("얼음 중", p.frozen), ("이 자리에 머무는 중", p.stay)) if on]
-        tk.Label(right, text=f"함께한 지 {days}일째" + (" · " + ", ".join(state) if state else ""),
-                 font=SMALL, fg="#777777").pack(anchor="w", pady=(8, 0))
+        tk.Label(right, text=f"함께한 지 {days}일째",
+                 font=SMALL, fg="#777777").pack(anchor="w", pady=(8, 4))
+
+        # 빠른 상태 토글 + 맡은 일 바로 변경
+        ctrl = tk.Frame(right)
+        ctrl.pack(anchor="w", pady=(0, 4))
+        self.frozen_var = tk.BooleanVar(w, value=bool(p.frozen))
+        self.stay_var = tk.BooleanVar(w, value=bool(p.stay))
+        tk.Checkbutton(ctrl, text="얼음 (멈추기)", variable=self.frozen_var, font=SMALL, cursor="hand2",
+                       command=lambda: p.set_frozen(self.frozen_var.get())).pack(side="left", padx=(0, 8))
+        tk.Checkbutton(ctrl, text="이 자리 머무르기", variable=self.stay_var, font=SMALL, cursor="hand2",
+                       command=lambda: p.set_stay(self.stay_var.get())).pack(side="left")
+
+        if hasattr(self.app, "give_role") and hasattr(self.app, "role_name"):
+            r_row = tk.Frame(right)
+            r_row.pack(anchor="w", pady=(2, 4))
+            tk.Label(r_row, text="맡은 일 변경:", font=SMALL).pack(side="left", padx=(0, 6))
+            role_choices = [(r, f"{ROLE_LOOK.get(r, ('', ''))[0]} {self.app.role_name(r)}".strip())
+                            for r in (bot.SUPER, *bot.ROLES)]
+            cur_label = next((lb for rk, lb in role_choices if rk == p.role), role_choices[0][1])
+            self.role_var = tk.StringVar(w, value=cur_label)
+            opt = tk.OptionMenu(r_row, self.role_var, *[lb for _, lb in role_choices],
+                                command=lambda chosen, cs=role_choices: self._on_role_pick(chosen, cs))
+            opt.config(font=SMALL)
+            opt.pack(side="left")
+
         row = tk.Frame(right)
-        row.pack(anchor="w", pady=(10, 0))
-        tk.Button(row, text="대화하기", font=FONT, command=lambda: (self.close(), self.app.open_chat(p))).pack(side="left")
-        tk.Button(row, text="이름 붙이기...", font=FONT,
+        row.pack(anchor="w", pady=(8, 0))
+        tk.Button(row, text="💬 대화하기", font=FONT, cursor="hand2",
+                  command=lambda: (self.close(), self.app.open_chat(p))).pack(side="left")
+        tk.Button(row, text="이름 붙이기...", font=FONT, cursor="hand2",
                   command=lambda: (self.close(), p.ask_nick())).pack(side="left", padx=6)
-        tk.Button(row, text="닫기", font=FONT, command=self.close).pack(side="left")
+        tk.Button(row, text="닫기", font=FONT, cursor="hand2", command=self.close).pack(side="left")
+
+    def _on_role_pick(self, chosen_label, choices):
+        rk = next((k for k, lb in choices if lb == chosen_label), None)
+        if rk:
+            self.app.give_role(self.pet, rk)
+            self.close()
+            self.app.open_pet_info(self.pet)

@@ -1331,8 +1331,10 @@ class TodoWindow(Window):
         self.entry.bind("<Return>", lambda e: self.add())
         self.entry.bind("<Escape>", self._on_entry_escape)
         tk.Button(top, text="추가", font=FONT, width=6, cursor="hand2", command=self.add).pack(side="left", padx=(6, 0))
+        tk.Button(top, text="↩ 되돌리기", font=SMALL, cursor="hand2",
+                  command=self.undo_last).pack(side="left", padx=(6, 0))
         tk.Button(top, text="🧹 완료 정리", font=SMALL, cursor="hand2",
-                  command=self.clear_done).pack(side="left", padx=(6, 0))
+                  command=self.clear_done).pack(side="left", padx=(4, 0))
         tk.Button(top, text="📋 전체 복사", font=SMALL, cursor="hand2",
                   command=self.copy_all).pack(side="left", padx=(4, 0))
         tk.Button(top, text="📌 바탕화면 포스트잇", font=SMALL, bg="#eef4ff", cursor="hand2",
@@ -1375,8 +1377,23 @@ class TodoWindow(Window):
         w.bind("<Control-N>", lambda e: (self.entry.focus_set(), "break")[1])
         w.bind("<Control-Shift-C>", lambda e: (self.copy_all(), "break")[1])
         w.bind("<Control-Shift-c>", lambda e: (self.copy_all(), "break")[1])
+        w.bind("<Control-z>", self._on_ctrl_z)
+        w.bind("<Control-Z>", self._on_ctrl_z)
         self.refresh()
         self.entry.focus_set()
+
+    def _on_ctrl_z(self, _e=None):
+        fw = self.win.focus_get() if self.alive() else None
+        if isinstance(fw, tk.Entry) and fw.get():
+            return None
+        return self.undo_last()
+
+    def undo_last(self):
+        if hasattr(self.app, "undo_delete"):
+            msg = self.app.undo_delete()
+            self.footer.config(text=f"↩ {msg}")
+            self.win.after(2000, lambda: self.alive() and self.refresh())
+        return "break"
 
     def _on_entry_escape(self, _e=None):
         if self.entry.get():
@@ -1665,9 +1682,13 @@ class TodoEditWindow(Window):
         self.text_e = tk.Entry(body, textvariable=self.text_var, font=FONT, width=38)
         self.text_e.grid(row=0, column=1, sticky="we", padx=(8, 0), pady=2)
         tk.Label(body, text="마감일", font=FONT).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        due_row = tk.Frame(body)
+        due_row.grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(8, 2))
         self.due_var = tk.StringVar(value=self.orig_due)
-        tk.Entry(body, textvariable=self.due_var, font=FONT, width=22).grid(
-            row=1, column=1, sticky="w", padx=(8, 0), pady=(8, 2))
+        tk.Entry(due_row, textvariable=self.due_var, font=FONT, width=14).pack(side="left", padx=(0, 6))
+        for lb, val in (("오늘", "오늘"), ("내일", "내일"), ("금요일", "금요일"), ("다음주 월", "다음주 월요일"), ("해제", "")):
+            tk.Button(due_row, text=lb, font=SMALL, relief="groove", cursor="hand2", padx=4,
+                      command=lambda v=val: self.due_var.set(v)).pack(side="left", padx=(0, 3))
         tk.Label(body, text="비우면 마감 없음 · 예: 오늘, 내일, 금요일, 3일 후, 2026-12-20",
                  font=SMALL, fg="#777777").grid(row=2, column=1, sticky="w", padx=(8, 0))
         tk.Label(body, text="중요도", font=FONT).grid(row=3, column=0, sticky="w", pady=(8, 0))
@@ -1744,10 +1765,24 @@ class StatsWindow(Window):
         buttons = tk.Frame(body)
         buttons.pack(fill="x", pady=(10, 0))
         for text, cmd in (("이번 주 리포트", self.app.open_weekly_report),
-                          ("CSV로 저장", self.app.export_csv), ("일지 보기", lambda: self.app.open_window("journal"))):
-            tk.Button(buttons, text=text, font=FONT, command=cmd).pack(side="left", padx=(0, 6))
-        tk.Button(buttons, text="닫기", font=FONT, width=8, command=self.close).pack(side="right")
+                          ("CSV로 저장", self.app.export_csv),
+                          ("일지 보기", lambda: self.app.open_window("journal")),
+                          ("📋 요약 복사", self.copy_summary)):
+            tk.Button(buttons, text=text, font=FONT, cursor="hand2", command=cmd).pack(side="left", padx=(0, 6))
+        tk.Button(buttons, text="닫기", font=FONT, width=8, cursor="hand2", command=self.close).pack(side="right")
         self.refresh()
+
+    def apply_theme(self):
+        super().apply_theme()
+        self.refresh()
+
+    def copy_summary(self):
+        txt = self.today.cget("text").strip()
+        if txt:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(txt)
+            self.win.title("집중 통계 — ✓ 클립보드에 복사했어요")
+            self.win.after(1600, lambda: self.alive() and self.win.title(self.title))
 
     def refresh(self):
         if not self.alive():
@@ -1770,8 +1805,14 @@ class StatsWindow(Window):
             f"자리에 있던 시간 {fmt_minutes(d['active_min'])}\n"
             f"회의 {fmt_minutes(d['meeting_min'])} · 할 일 완료 {d['todos_done']}개 · "
             f"딴짓 경고 {d['distract']}번"))
+        import theme
+        pal = theme.palette(self.theme_mode())
+        dark = self.is_dark()
+        bar_bg = "#334155" if dark else "#d6dde8"
+        bar_fg = "#ff6b57" if dark else "#e0533f"
         self.draw_heat()
         c = self.chart
+        c.configure(bg=pal["surface"], highlightbackground=pal["border"])
         c.delete("all")
         days = st.last_days(7)
         top = max([60] + [max(x["active_min"], x["focus_min"]) for _, x in days])
@@ -1780,54 +1821,64 @@ class StatsWindow(Window):
             cx = 40 + i * colw
             ah = height * x["active_min"] / top
             fh = height * x["focus_min"] / top
-            c.create_rectangle(cx, base - ah, cx + 44, base, fill="#d6dde8", outline="")
-            c.create_rectangle(cx + 10, base - fh, cx + 34, base, fill="#e0533f", outline="")
+            c.create_rectangle(cx, base - ah, cx + 44, base, fill=bar_bg, outline="")
+            c.create_rectangle(cx + 10, base - fh, cx + 34, base, fill=bar_fg, outline="")
             goal = self.app.settings["goal_pomos"]
             if goal and x["pomo"] >= goal:                   # 목표 달성한 날은 금색 테두리
                 c.create_rectangle(cx - 2, base - max(ah, fh) - 2, cx + 46, base, outline="#f2b632",
                                    width=2)
             if x["pomo"]:
                 c.create_text(cx + 22, base - max(ah, fh) - 10, text=f"{x['pomo']}개",
-                              font=SMALL, fill="#c0392b")
+                              font=SMALL, fill=pal["warn"] if dark else "#c0392b")
             lt = time.localtime(t)
             label = "오늘" if i == len(days) - 1 else f"{lt.tm_mon}/{lt.tm_mday}({DAY_NAMES[lt.tm_wday]})"
-            c.create_text(cx + 22, base + 14, text=label, font=SMALL, fill="#555555")
-        c.create_line(30, base, 550, base, fill="#bbbbbb")
-        c.create_text(8, base - height, text=fmt_minutes(top), font=SMALL, anchor="w", fill="#999999")
+            c.create_text(cx + 22, base + 14, text=label, font=SMALL, fill=pal["fg"])
+        c.create_line(30, base, 550, base, fill=pal["border"])
+        c.create_text(8, base - height, text=fmt_minutes(top), font=SMALL, anchor="w", fill=pal["muted"])
         a = self.apps
+        a.configure(bg=pal["surface"], highlightbackground=pal["border"])
         a.delete("all")
         apps = sorted(d["apps"].items(), key=lambda kv: -kv[1])[:6]
         if not apps:
-            a.create_text(280, 75, text="아직 기록이 없어요", font=FONT, fill="#999999")
+            a.create_text(280, 75, text="아직 기록이 없어요", font=FONT, fill=pal["muted"])
         longest = max((s for _, s in apps), default=1)
         for i, (name, sec) in enumerate(apps):
             y = 14 + i * 22
-            a.create_text(10, y, text=name[:18], font=SMALL, anchor="w", fill="#333333")
-            a.create_rectangle(150, y - 6, 150 + 300 * sec / longest, y + 6, fill="#7aa7d8", outline="")
-            a.create_text(550, y, text=fmt_minutes(sec / 60), font=SMALL, anchor="e", fill="#555555")
+            a.create_text(10, y, text=name[:18], font=SMALL, anchor="w", fill=pal["fg"])
+            a.create_rectangle(150, y - 6, 150 + 300 * sec / longest, y + 6,
+                               fill="#60a5fa" if dark else "#7aa7d8", outline="")
+            a.create_text(550, y, text=fmt_minutes(sec / 60), font=SMALL, anchor="e", fill=pal["muted"])
 
 
 def _draw_heat(self):
     """요일 x 시간(7~22시) 집중 히트맵 + 가장 잘 되는 시간."""
+    import theme
+    pal = theme.palette(self.theme_mode())
+    dark = self.is_dark()
     c = self.heat
+    c.configure(bg=pal["surface"], highlightbackground=pal["border"])
     c.delete("all")
     table, _ = self.app.stats.heat()
     hours = list(range(7, 23))
     top = max([1e-9] + [table[w][h] for w in range(7) for h in hours])
     x0, y0, cw, ch = 40, 22, 31, 20
     for i, h in enumerate(hours):
-        c.create_text(x0 + i * cw + cw / 2, 12, text=str(h), font=SMALL, fill="#777777")
+        c.create_text(x0 + i * cw + cw / 2, 12, text=str(h), font=SMALL, fill=pal["muted"])
     for w in range(7):
-        c.create_text(20, y0 + w * ch + ch / 2, text=DAY_NAMES[w], font=SMALL, fill="#555555")
+        c.create_text(20, y0 + w * ch + ch / 2, text=DAY_NAMES[w], font=SMALL, fill=pal["fg"])
         for i, h in enumerate(hours):
             k = table[w][h] / top
-            r, g, b = int(255 - k * (255 - 224)), int(255 - k * (255 - 83)), int(255 - k * (255 - 63))
+            if dark:
+                r, g, b = int(30 + k * (255 - 30)), int(41 + k * (107 - 41)), int(59 + k * (87 - 59))
+            else:
+                r, g, b = int(255 - k * (255 - 224)), int(255 - k * (255 - 83)), int(255 - k * (255 - 63))
             c.create_rectangle(x0 + i * cw + 1, y0 + w * ch + 1, x0 + (i + 1) * cw - 1, y0 + (w + 1) * ch - 1,
-                               fill=f"#{r:02x}{g:02x}{b:02x}", outline="#f0f0f0")
+                               fill=f"#{r:02x}{g:02x}{b:02x}", outline=pal["border"])
     best = self.app.stats.best_slots(3)
     text = ("가장 잘 되는 시간: " + ", ".join(f"{DAY_NAMES[w]} {h}~{h + 1}시" for w, h in best)) if best \
         else "뽀모도로 기록이 쌓이면 집중이 잘 되는 시간을 알려 드려요"
-    c.create_text(x0, y0 + 7 * ch + 14, text=text, font=SMALL, anchor="w", fill="#c0392b" if best else "#999999")
+    c.create_text(x0, y0 + 7 * ch + 14, text=text, font=SMALL, anchor="w",
+                  fill=(pal["warn"] if dark else "#c0392b") if best else pal["muted"])
 
 
 StatsWindow.draw_heat = _draw_heat
@@ -1849,18 +1900,24 @@ class ReminderForm(Window):
         tk.Label(body, text="언제?", font=FONT).grid(row=0, column=0, sticky="w")
         self.when_e = tk.Entry(body, textvariable=self.when, font=FONT, width=30)
         self.when_e.grid(row=0, column=1, sticky="we", pady=2)
+        presets = tk.Frame(body)
+        presets.grid(row=1, column=1, sticky="w", pady=(2, 2))
+        for lb, val in (("+10분", "10분 후"), ("+30분", "30분 후"), ("+1시간", "1시간 후"),
+                        ("오늘 18시", "18:00"), ("내일 9시", "내일 9시")):
+            tk.Button(presets, text=lb, font=SMALL, relief="groove", cursor="hand2", padx=5,
+                      command=lambda v=val: self._pick_when(v)).pack(side="left", padx=(0, 4))
         tk.Label(body, text="예: 15:30 · 오후 3시 · 3시 반 · 30분 후 · 내일 9시", font=SMALL,
-                 fg="#777777").grid(row=1, column=1, sticky="w")
-        tk.Label(body, text="할 일", font=FONT).grid(row=2, column=0, sticky="w", pady=(8, 0))
+                 fg="#777777").grid(row=2, column=1, sticky="w")
+        tk.Label(body, text="할 일", font=FONT).grid(row=3, column=0, sticky="w", pady=(8, 0))
         self.text_e = tk.Entry(body, textvariable=self.text, font=FONT, width=30)
-        self.text_e.grid(row=2, column=1, sticky="we", pady=(8, 2))
-        tk.Label(body, text="반복", font=FONT).grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.text_e.grid(row=3, column=1, sticky="we", pady=(8, 2))
+        tk.Label(body, text="반복", font=FONT).grid(row=4, column=0, sticky="w", pady=(8, 0))
         opt = tk.OptionMenu(body, self.repeat, *[label for _, label in REPEAT_CHOICES],
                             command=lambda _: self.update())
         opt.config(font=FONT)
-        opt.grid(row=3, column=1, sticky="w", pady=(8, 0))
+        opt.grid(row=4, column=1, sticky="w", pady=(8, 0))
         days = tk.Frame(body)
-        days.grid(row=4, column=1, sticky="w")
+        days.grid(row=5, column=1, sticky="w")
         self.day_boxes = []
         for i, name in enumerate(DAY_NAMES):
             cb = tk.Checkbutton(days, text=name, variable=self.day_vars[i], font=SMALL,
@@ -1868,7 +1925,7 @@ class ReminderForm(Window):
             cb.pack(side="left")
             self.day_boxes.append(cb)
         every = tk.Frame(body)                       # '몇 분마다' 반복
-        every.grid(row=4, column=1, sticky="w")
+        every.grid(row=5, column=1, sticky="w")
         self.every = tk.StringVar(value="90")
         self.skip_meeting = tk.BooleanVar(value=True)
         tk.Spinbox(every, from_=5, to=600, increment=5, textvariable=self.every, width=5, font=SMALL,
@@ -1879,15 +1936,41 @@ class ReminderForm(Window):
         self.every_frame, self.days_frame = every, days
         self.every.trace_add("write", lambda *_: self.update())
         self.preview = tk.Label(body, text=" ", font=SMALL, fg="#777777")
-        self.preview.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.preview.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         buttons = tk.Frame(body)
-        buttons.grid(row=6, column=0, columnspan=2, sticky="e", pady=(10, 0))
-        tk.Button(buttons, text="추가", font=FONT, width=8, command=self.submit).pack(side="left", padx=4)
-        tk.Button(buttons, text="취소", font=FONT, width=8, command=self.close).pack(side="left")
+        buttons.grid(row=7, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        tk.Button(buttons, text="추가", font=FONT, width=8, cursor="hand2", command=self.submit).pack(side="left", padx=4)
+        tk.Button(buttons, text="취소", font=FONT, width=8, cursor="hand2", command=self.close).pack(side="left")
+        self.list_frame = tk.Frame(body)
+        self.list_frame.grid(row=8, column=0, columnspan=2, sticky="we", pady=(10, 0))
         self.when_e.bind("<KeyRelease>", lambda e: self.update())
         w.bind("<Return>", lambda e: self.submit())
         self.update()
+        self.refresh_upcoming()
         self.when_e.focus_set()
+
+    def _pick_when(self, val):
+        self.when.set(val)
+        self.update()
+        self.text_e.focus_set()
+
+    def refresh_upcoming(self):
+        if not self.alive() or not hasattr(self, "list_frame"):
+            return
+        for c in self.list_frame.winfo_children():
+            c.destroy()
+        rems = sorted(list(getattr(self.app, "reminders", ())), key=lambda r: r["at"])[:5]
+        if not rems:
+            return
+        tk.Label(self.list_frame, text="예정된 알림", font=BOLD).pack(anchor="w")
+        for r in rems:
+            row = tk.Frame(self.list_frame)
+            row.pack(fill="x", pady=1)
+            rl = repeat_label(r["repeat"])
+            txt = f"{fmt_when(r['at'])}  {r['text'][:24]}" + (f" ({rl})" if rl else "")
+            tk.Label(row, text=txt, font=SMALL, anchor="w").pack(side="left")
+            tk.Button(row, text="✕", font=SMALL, relief="flat", fg="#999999", cursor="hand2",
+                      command=lambda rid=r["id"]: (self.app.delete_reminder(rid), self.refresh_upcoming())).pack(side="right")
 
     def rep(self):
         kind = next(k for k, label in REPEAT_CHOICES if label == self.repeat.get())
@@ -2306,6 +2389,8 @@ class MemoListWindow(Window):
         tk.Button(top, text="+ 새 포스트잇", font=FONT, cursor="hand2",
                   command=lambda: hasattr(self.app, "sticky_new_memo") and self.app.sticky_new_memo()).pack(
             side="left", padx=(4, 0))
+        tk.Button(top, text="↩ 되돌리기", font=SMALL, cursor="hand2",
+                  command=self.undo_last).pack(side="left", padx=(6, 0))
         tk.Button(top, text="모두 지우기", font=FONT, command=self.clear_all).pack(side="right")
         tk.Button(top, text="마크다운으로 내보내기...", font=FONT, command=self.export).pack(side="right", padx=6)
         tk.Button(top, text="📋 전체 복사", font=FONT, command=self.copy_all).pack(side="right")
@@ -2340,11 +2425,26 @@ class MemoListWindow(Window):
         w.bind("<Control-N>", lambda e: (self.app.open_window("memo"), "break")[1])
         w.bind("<Control-Shift-C>", lambda e: (self.copy_all(), "break")[1])
         w.bind("<Control-Shift-c>", lambda e: (self.copy_all(), "break")[1])
+        w.bind("<Control-z>", self._on_ctrl_z)
+        w.bind("<Control-Z>", self._on_ctrl_z)
         self.entry.bind("<Escape>", self.on_search_escape)
         self.entry.bind("<Return>", self.open_first_match)
         self.query.trace_add("write", lambda *a: self.search_later())
         self.refresh()
         w.after_idle(self.focus_search)
+
+    def _on_ctrl_z(self, _e=None):
+        fw = self.win.focus_get() if self.alive() else None
+        if isinstance(fw, tk.Entry) and fw.get():
+            return None
+        return self.undo_last()
+
+    def undo_last(self):
+        if hasattr(self.app, "undo_delete"):
+            msg = self.app.undo_delete()
+            self.info.config(text=f"↩ {msg}")
+            self.win.after(2000, lambda: self.alive() and self.refresh())
+        return "break"
 
     def open_first_match(self, _e=None):
         found = self.app.memos.search(self.query.get().strip())
@@ -2611,8 +2711,10 @@ class ReviewWindow(Window):
         moods = tk.Frame(body)
         moods.pack(anchor="w", pady=(4, 0))
         tk.Label(moods, text="오늘 기분:", font=FONT).pack(side="left")
-        for m in self.MOODS:
-            tk.Radiobutton(moods, text=m, value=m, variable=self.mood, font=FONT).pack(side="left")
+        for m, emo in zip(self.MOODS, ("😊 ", "🙂 ", "😕 ")):
+            tk.Radiobutton(moods, text=emo + m, value=m, variable=self.mood, font=FONT, cursor="hand2").pack(side="left")
+        for idx, m in enumerate(self.MOODS, 1):
+            w.bind(f"<Alt-Key-{idx}>", lambda e, val=m: self.mood.set(val))
         buttons = tk.Frame(body)
         buttons.pack(anchor="e", pady=(10, 0))
         tk.Button(buttons, text="저장", font=FONT, width=8, command=self.submit).pack(side="left", padx=4)
@@ -2633,22 +2735,61 @@ class JournalWindow(Window):
 
     def build(self):
         w = self.win
-        w.minsize(460, 360)
-        text = tk.Text(w, font=FONT, wrap="word", padx=12, pady=10, width=56, height=22)
-        text.pack(fill="both", expand=True)
+        w.minsize(520, 400)
+        top = tk.Frame(w, padx=12, pady=8)
+        top.pack(fill="x")
+        tk.Button(top, text="☀ 오늘의 계획", font=SMALL, cursor="hand2",
+                  command=lambda: self.app.open_window("plan")).pack(side="left", padx=(0, 6))
+        tk.Button(top, text="🌙 오늘의 회고", font=SMALL, cursor="hand2",
+                  command=lambda: self.app.open_window("review")).pack(side="left", padx=(0, 10))
+        tk.Label(top, text="🔎 검색", font=SMALL).pack(side="left")
+        self.q_var = tk.StringVar(master=w)
+        self.q_entry = tk.Entry(top, textvariable=self.q_var, font=SMALL, width=18)
+        self.q_entry.pack(side="left", padx=(4, 4))
+        tk.Button(top, text="📋 복사", font=SMALL, cursor="hand2", command=self.copy_all).pack(side="right")
+        box = tk.Frame(w, padx=12)
+        box.pack(fill="both", expand=True, pady=(0, 10))
+        sb = tk.Scrollbar(box, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.text = tk.Text(box, font=FONT, wrap="word", padx=12, pady=10, width=56, height=22,
+                            yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.text.yview)
+        self.q_var.trace_add("write", lambda *_: self.refresh())
+        w.bind("<Control-f>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-F>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
+        self.refresh()
+
+    def refresh(self):
+        if not self.alive():
+            return
+        q = self.q_var.get().strip().casefold()
         lines = []
-        for date in sorted(self.app.journal.data, reverse=True)[:30]:
+        for date in sorted(self.app.journal.data, reverse=True)[:60]:
             j = self.app.journal.data[date]
             lt = time.strptime(date, "%Y-%m-%d")
-            lines.append(f"■ {date} ({DAY_NAMES[lt.tm_wday]})")
+            chunk = [f"■ {date} ({DAY_NAMES[lt.tm_wday]})"]
             if j.get("plan"):
-                lines.append("   계획: " + " · ".join(j["plan"]))
+                chunk.append("   계획: " + " · ".join(j["plan"]))
             if j.get("review") or j.get("mood"):
-                lines.append(f"   회고: [{j.get('mood', '')}] {j.get('review', '')}")
+                chunk.append(f"   회고: [{j.get('mood', '')}] {j.get('review', '')}")
+            block = "\n".join(chunk)
+            if q and q not in block.casefold():
+                continue
+            lines.append(block)
             lines.append("")
-        text.insert("1.0", "\n".join(lines) if lines else "아직 기록이 없어요.\n"
-                    "아침엔 '오늘의 계획', 퇴근 때는 '오늘의 회고'를 적으면 여기에 모여요.")
-        text.configure(state="disabled")
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        empty = (f"'{self.q_var.get().strip()}' 검색 결과가 없어요." if q else
+                 "아직 기록이 없어요.\n아침엔 '오늘의 계획', 퇴근 때는 '오늘의 회고'를 적으면 여기에 모여요.")
+        self.text.insert("1.0", "\n".join(lines) if lines else empty)
+        self.text.configure(state="disabled")
+
+    def copy_all(self):
+        txt = self.text.get("1.0", "end").strip()
+        if txt:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(txt)
 
 
 # ---------------------------------------------------------------- 설정 창 --

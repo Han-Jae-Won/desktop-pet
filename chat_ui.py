@@ -83,10 +83,32 @@ class ChatWindow(Window):
                   padx=6, command=self.clear_chat).pack(side="right", padx=(4, 0))
         tk.Button(header, text="답변 복사", font=SMALL, relief="groove", cursor="hand2",
                   padx=6, command=self.copy_last_reply).pack(side="right", padx=(4, 0))
+        tk.Button(header, text="🔎 찾기", font=SMALL, relief="groove", cursor="hand2",
+                  padx=6, command=self.toggle_find_bar).pack(side="right", padx=(4, 0))
         tk.Button(header, text="그림 도움말", font=SMALL, relief="groove", cursor="hand2",
                   padx=6, command=lambda: self.app.open_window("help")).pack(side="right", padx=(4, 0))
         tk.Button(header, text="도움말", font=SMALL, relief="groove", cursor="hand2",
                   padx=6, command=lambda: self.use_hint("도움말")).pack(side="right")
+
+        # ----- 대화 내 검색 바 (Ctrl+F 토글, 기본 숨김)
+        self.find_bar = tk.Frame(w, padx=12, pady=4)
+        self.find_var = tk.StringVar(master=w)
+        tk.Label(self.find_bar, text="🔎 대화 찾기:", font=SMALL).pack(side="left")
+        self.find_entry = tk.Entry(self.find_bar, textvariable=self.find_var, font=SMALL, width=24)
+        self.find_entry.pack(side="left", padx=(6, 4))
+        tk.Button(self.find_bar, text="▲", font=SMALL, width=2, relief="groove", cursor="hand2",
+                  command=lambda: self.find_step(-1)).pack(side="left", padx=(0, 2))
+        tk.Button(self.find_bar, text="▼", font=SMALL, width=2, relief="groove", cursor="hand2",
+                  command=lambda: self.find_step(1)).pack(side="left", padx=(0, 6))
+        self.find_info = tk.Label(self.find_bar, text="", font=SMALL, fg="#777777")
+        self.find_info.pack(side="left")
+        tk.Button(self.find_bar, text="✕", font=SMALL, width=2, relief="flat", cursor="hand2",
+                  command=self.hide_find_bar).pack(side="right")
+        self._find_hits = []
+        self._find_idx = -1
+        self.find_var.trace_add("write", lambda *_: self._update_find_highlights())
+        self.find_entry.bind("<Return>", lambda e: self.find_step(-1 if (e.state & 0x1) else 1))
+        self.find_entry.bind("<Escape>", lambda e: self.hide_find_bar())
 
         # ----- 하단 입력 칸
         bar = tk.Frame(w, padx=12)
@@ -104,8 +126,8 @@ class ChatWindow(Window):
         w.bind("<Control-L>", lambda e: (self.clear_chat(), "break")[1])
         w.bind("<Control-Shift-C>", lambda e: (self.copy_last_reply(), "break")[1])
         w.bind("<Control-Shift-c>", lambda e: (self.copy_last_reply(), "break")[1])
-        w.bind("<Control-f>", lambda e: (self.entry.focus_set(), "break")[1])
-        w.bind("<Control-F>", lambda e: (self.entry.focus_set(), "break")[1])
+        w.bind("<Control-f>", lambda e: self.toggle_find_bar(show=True))
+        w.bind("<Control-F>", lambda e: self.toggle_find_bar(show=True))
 
         # ----- 입력 자동완성 칩 / 진행 상태 바 / 힌트 / 추천 단추
         self.ac_bar = tk.Frame(w, padx=12)
@@ -167,6 +189,76 @@ class ChatWindow(Window):
         self.log.tag_configure("copy", foreground=p["accent_fg"], font=small_f, underline=True)
         self.log.tag_configure("url", foreground=p["chat_url"], font=chat_bold, underline=True)
         self.log.tag_configure("cmd", foreground=p["chat_cmd"], font=chat_bold, underline=True)
+        self.log.tag_configure("hit", background="#fde047", foreground="#111111")
+        self.log.tag_configure("hit_cur", background="#f97316", foreground="#ffffff")
+
+    def toggle_find_bar(self, show=None):
+        visible = bool(self.find_bar.winfo_ismapped())
+        want = (not visible) if show is None else bool(show)
+        if want:
+            if not visible:
+                self.find_bar.pack(fill="x", before=self.log.master)
+            self.find_entry.focus_set()
+            self.find_entry.select_range(0, "end")
+            self._update_find_highlights()
+        else:
+            self.hide_find_bar()
+        return "break"
+
+    def hide_find_bar(self):
+        self.find_var.set("")
+        self._clear_find_highlights()
+        if self.find_bar.winfo_ismapped():
+            self.find_bar.pack_forget()
+        if self.alive():
+            self.entry.focus_set()
+        return "break"
+
+    def _clear_find_highlights(self):
+        self.log.tag_remove("hit", "1.0", "end")
+        self.log.tag_remove("hit_cur", "1.0", "end")
+        self._find_hits = []
+        self._find_idx = -1
+        if hasattr(self, "find_info"):
+            self.find_info.config(text="")
+
+    def _update_find_highlights(self):
+        self._clear_find_highlights()
+        q = self.find_var.get().strip()
+        if not q:
+            return
+        pos = "1.0"
+        while True:
+            idx = self.log.search(q, pos, stopindex="end", nocase=True)
+            if not idx:
+                break
+            end = f"{idx}+{len(q)}c"
+            self.log.tag_add("hit", idx, end)
+            self._find_hits.append((idx, end))
+            pos = end
+        if self._find_hits:
+            self._find_idx = len(self._find_hits) - 1
+            self._focus_find_hit()
+        else:
+            self.find_info.config(text="일치 없음")
+
+    def _focus_find_hit(self):
+        self.log.tag_remove("hit_cur", "1.0", "end")
+        if not self._find_hits or not (0 <= self._find_idx < len(self._find_hits)):
+            return
+        start, end = self._find_hits[self._find_idx]
+        self.log.tag_add("hit_cur", start, end)
+        self.log.tag_raise("hit_cur")
+        self.log.see(start)
+        self.find_info.config(text=f"{self._find_idx + 1} / {len(self._find_hits)}")
+
+    def find_step(self, delta):
+        if not self._find_hits:
+            self._update_find_highlights()
+            return "break"
+        self._find_idx = (self._find_idx + delta) % len(self._find_hits)
+        self._focus_find_hit()
+        return "break"
 
     def on_entry_escape(self, _e=None):
         """입력 칸에 글이 있으면 비우고, 이미 비어 있으면 창을 닫음."""
@@ -474,6 +566,8 @@ class ChatWindow(Window):
             self.log.see("end")
         else:
             self.log.yview_moveto(prev_yview[0])
+        if hasattr(self, "find_var") and self.find_var.get().strip():
+            self._update_find_highlights()
 
     # ----- 대화 속 링크: 주소·파일은 열고, 예문은 입력 칸에 넣음
     def insert_rich(self, text, numbers=False):

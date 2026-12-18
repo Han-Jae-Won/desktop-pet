@@ -310,7 +310,81 @@ class AlertsAndUiSmokeTests(unittest.TestCase):
             self.assertEqual(cw.entry.get().strip(), second_ac)
             cw.copy_last_reply()
             self.assertEqual(root.clipboard_get(), "마지막 답변 테스트")
+            # 대화 내 검색 및 하이라이트 동작 확인
+            cw.toggle_find_bar(show=True)
+            cw.find_var.set("답변")
+            self.assertEqual(len(cw._find_hits), 1)
+            cw.hide_find_bar()
+            self.assertEqual(len(cw._find_hits), 0)
             cw.close()
+
+            # 5) 다단계 삭제 되돌리기(WorkMixin.trash_stack) 및 습관 이름 변경·캡처 표시하기 Redo 확인
+            import app_work
+            import capture as cap
+            import phrases as ph
+            from PIL import Image
+
+            class _WorkDummy(app_work.WorkMixin):
+                def __init__(self):
+                    self.todos = prod.TodoList.__new__(prod.TodoList)
+                    self.todos.items = []
+                    self.todos.save = lambda: None
+                    self.memos = prod.MemoStore.__new__(prod.MemoStore)
+                    self.memos.items = []
+                    self.memos.save = lambda: None
+                    self.pomo_task = None
+                    self.memo_holder = None
+                    self.pets = []
+                    self.stickies = None
+                    self.tray = None
+                    self.ui_windows = {}
+                def update_sign(self): pass
+                def refresh_windows_ui(self): pass
+                def pick_holder(self, *a): return None
+
+            wd = _WorkDummy()
+            t1 = wd.todos.add("첫 할 일")
+            t2 = wd.todos.add("둘째 할 일")
+            wd.todo_delete(t1["id"])
+            wd.todo_delete(t2["id"])
+            self.assertEqual(len(wd.todos.items), 0)
+            self.assertIn("둘째 할 일", wd.undo_delete())
+            self.assertIn("첫 할 일", wd.undo_delete())
+            self.assertEqual(len(wd.todos.items), 2)
+
+            hs = ex.HabitStore.__new__(ex.HabitStore)
+            hs.items = [{"id": 1, "name": "물 마시기", "days": ["2026-12-18"]}]
+            hs.save = lambda: None
+            self.assertTrue(hs.rename(1, "물 2L 마시기"))
+            self.assertEqual(hs.items[0]["name"], "물 2L 마시기")
+            self.assertEqual(hs.items[0]["days"], ["2026-12-18"])
+
+            # 캡처 MarkupWindow 되돌리기(Undo) / 다시 실행(Redo) / 굵기 변경 스모크 테스트
+            with tempfile.TemporaryDirectory() as tmp:
+                img_path = os.path.join(tmp, "sample.png")
+                Image.new("RGB", (320, 200), (240, 240, 240)).save(img_path)
+                mw = cap.MarkupWindow(dummy_app, img_path)
+                mw.set_thickness(1.8)
+                mw.ops.append(("box", "#e53935", 1.8, [(10, 10), (120, 90)]))
+                mw.undo()
+                self.assertEqual(len(mw.ops), 0)
+                self.assertEqual(len(mw.redo_ops), 1)
+                mw.redo()
+                self.assertEqual(len(mw.ops), 1)
+                mw.close()
+
+            # 추가 보조 창(일지, 알림 추가, 프로그램, 명언) 빌드 스모크 테스트
+            dummy_app.journal = prod.Journal.__new__(prod.Journal)
+            dummy_app.journal.data = {"2026-12-18": {"plan": ["기획서"], "review": "순조로움", "mood": "좋음"}}
+            dummy_app.reminders = []
+            dummy_app.programs = SimpleNamespace(items=[])
+            dummy_app.role_pet = lambda r: None
+            dummy_app.phrases = ph.PhraseStore.__new__(ph.PhraseStore)
+            dummy_app.phrases.items = {k: [] for k in ph.KINDS}
+            for extra_cls in (prod.JournalWindow, prod.ReminderForm, pg.ProgramWindow, ph.PhraseWindow):
+                ew = extra_cls(dummy_app)
+                self.assertTrue(ew.alive())
+                ew.close()
         finally:
             root.destroy()
 

@@ -150,10 +150,12 @@ class PhraseWindow(Window):
         self.editing, self.shown = None, []
         tabs = tk.Frame(w, padx=12, pady=10)
         tabs.pack(fill="x")
-        for k, (name, _, _) in KINDS.items():
-            tk.Radiobutton(tabs, text=name, value=k, variable=self.kind, indicatoron=False, font=BOLD, padx=14, pady=4,
+        for idx, (k, (name, _, _)) in enumerate(KINDS.items(), 1):
+            tk.Radiobutton(tabs, text=f"{idx}. {name}", value=k, variable=self.kind, indicatoron=False,
+                           font=BOLD, padx=14, pady=4, cursor="hand2",
                            command=self.change_kind).pack(side="left", padx=(0, 4))
-        tk.Button(tabs, text="파일에서 불러오기...", font=SMALL, command=self.load).pack(side="right")
+            w.bind(f"<Alt-Key-{idx}>", lambda e, key=k: (self.kind.set(key), self.change_kind(), "break")[2])
+        tk.Button(tabs, text="파일에서 불러오기...", font=SMALL, cursor="hand2", command=self.load).pack(side="right")
         form = tk.Frame(w, padx=12)
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
@@ -163,15 +165,30 @@ class PhraseWindow(Window):
             self.labels[r].grid(row=r, column=0, sticky="w")
             self.entries[r].grid(row=r, column=1, sticky="ew", pady=2, ipady=2)
             self.entries[r].bind("<Return>", lambda e: self.submit())
-        self.button = tk.Button(form, text="추가", font=BOLD, width=8, command=self.submit)
-        self.button.grid(row=0, column=2, rowspan=2, sticky="ns", padx=(8, 0), pady=2)
+            self.entries[r].bind("<Escape>", self._on_form_escape)
+        btn_col = tk.Frame(form)
+        btn_col.grid(row=0, column=2, rowspan=2, sticky="ns", padx=(8, 0), pady=2)
+        self.button = tk.Button(btn_col, text="추가", font=BOLD, width=8, cursor="hand2", command=self.submit)
+        self.button.pack(fill="both", expand=True)
+        self.cancel_btn = tk.Button(btn_col, text="수정 취소", font=SMALL, width=8, cursor="hand2",
+                                    command=self.change_kind)
+        find = tk.Frame(w, padx=12)
+        find.pack(fill="x", pady=(6, 0))
+        tk.Label(find, text="🔎 검색", font=SMALL).pack(side="left")
+        self.q_var = tk.StringVar(master=w)
+        self.q_entry = tk.Entry(find, textvariable=self.q_var, font=SMALL, width=24)
+        self.q_entry.pack(side="left", padx=(6, 4))
+        tk.Button(find, text="✕", font=SMALL, width=2, relief="flat", fg="#999999", cursor="hand2",
+                  command=lambda: self.q_var.set("")).pack(side="left")
+        self.q_var.trace_add("write", lambda *_: self.refresh())
         self.info = tk.Label(w, font=SMALL, fg="#777777", anchor="w", padx=12)
         self.info.pack(fill="x", pady=(4, 0))
         bar = tk.Frame(w, padx=12, pady=10)
         bar.pack(side="bottom", fill="x")
-        tk.Button(bar, text="수정", font=FONT, width=7, command=self.edit).pack(side="left")
-        tk.Button(bar, text="지우기", font=FONT, width=7, command=self.remove).pack(side="left", padx=6)
-        tk.Button(bar, text="펫에게 보여 달라고 하기", font=FONT, command=self.show_now).pack(side="right")
+        tk.Button(bar, text="수정", font=FONT, width=7, cursor="hand2", command=self.edit).pack(side="left")
+        tk.Button(bar, text="지우기", font=FONT, width=7, cursor="hand2", command=self.remove).pack(side="left", padx=6)
+        tk.Button(bar, text="📋 복사", font=FONT, width=7, cursor="hand2", command=self.copy_selected).pack(side="left")
+        tk.Button(bar, text="펫에게 보여 달라고 하기", font=FONT, cursor="hand2", command=self.show_now).pack(side="right")
         box = tk.Frame(w, padx=12)
         box.pack(fill="both", expand=True, pady=(4, 0))
         sb = tk.Scrollbar(box, orient="vertical")
@@ -182,8 +199,39 @@ class PhraseWindow(Window):
         sb.config(command=self.box.yview)
         self.box.bind("<Double-Button-1>", lambda e: self.edit())
         self.box.bind("<Delete>", lambda e: self.remove())
+        self.box.bind("<Button-3>", self._popup_menu)
+        w.bind("<Control-f>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
+        w.bind("<Control-F>", lambda e: (self.q_entry.focus_set(), self.q_entry.select_range(0, "end"), "break")[2])
         self.change_kind()
         self.entries[0].focus_set()
+
+    def _on_form_escape(self, _e=None):
+        if self.editing is not None:
+            self.change_kind()
+            return "break"
+        return None
+
+    def _popup_menu(self, e):
+        m = tk.Menu(self.win, tearoff=0)
+        m.add_command(label="🐾 지금 펫에게 보여 달라고 하기", command=self.show_now)
+        m.add_command(label="✎ 수정", command=self.edit)
+        m.add_command(label="📋 클립보드 복사", command=self.copy_selected)
+        m.add_separator()
+        m.add_command(label="🗑 지우기", command=self.remove)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def copy_selected(self):
+        sel = self.selected()
+        if not sel:
+            self.say("복사할 문장을 먼저 골라 주세요.", True)
+            return
+        lines = [fmt_phrase(self.kind.get(), it) for it in sel]
+        self.win.clipboard_clear()
+        self.win.clipboard_append("\n".join(lines))
+        self.say(f"✓ {len(lines)}개 문장을 클립보드에 복사했어요.")
 
     def change_kind(self):
         self.editing = None
@@ -193,21 +241,26 @@ class PhraseWindow(Window):
         for e in self.entries:
             e.delete(0, "end")
         self.button.config(text="추가")
+        if hasattr(self, "cancel_btn"):
+            self.cancel_btn.pack_forget()
         self.refresh()
 
     def refresh(self):
         if not self.alive():
             return
         k = self.kind.get()
-        keep = {id(self.shown[i]) for i in self.box.curselection()}
-        self.shown = self.app.phrases.items[k][:]
+        q = self.q_var.get().strip().casefold() if hasattr(self, "q_var") else ""
+        keep = {id(self.shown[i]) for i in self.box.curselection() if i < len(self.shown)}
+        all_items = self.app.phrases.items[k][:]
+        self.shown = [it for it in all_items if not q or q in it["text"].casefold() or q in it.get("note", "").casefold()]
         self.box.delete(0, "end")
         for n, it in enumerate(self.shown, 1):
             self.box.insert("end", f"{n}. {it['text']}" + (f"   ({it['note']})" if it["note"] else ""))
         for i, it in enumerate(self.shown):
             if id(it) in keep:
                 self.box.selection_set(i)
-        self.say(f"{KINDS[k][0]} {len(self.shown)}개 · 두 번 눌러 수정 · 여러 개 골라 지우기")
+        cnt = f"{len(all_items)}개 중 {len(self.shown)}개" if q else f"{len(self.shown)}개"
+        self.say(f"{KINDS[k][0]} {cnt} · 더블클릭=수정 · 우클릭=메뉴 · Alt+1~3=탭 전환")
 
     def say(self, text, bad=False):
         self.info.config(text=text, fg="#c62828" if bad else "#777777")
@@ -239,7 +292,9 @@ class PhraseWindow(Window):
             e.delete(0, "end")
             e.insert(0, v)
         self.button.config(text="저장")
-        self.say("고친 뒤 저장을 눌러 주세요.")
+        if hasattr(self, "cancel_btn"):
+            self.cancel_btn.pack(fill="x", pady=(2, 0))
+        self.say("고친 뒤 저장을 눌러 주세요. (Esc = 수정 취소)")
         self.entries[0].focus_set()
 
     def remove(self):

@@ -83,16 +83,22 @@ class AlertPopup:
         box.pack(padx=pad, pady=pad, fill="both")
         top = tk.Frame(box, bg=bg)
         top.pack(fill="x")
-        tk.Label(top, text=f"{icon} {title}", font=f_title, bg=bg, fg=title_fg, anchor="w").pack(side="left")
+        self.title_base = f"{icon} {title}"
+        self.title_lbl = tk.Label(top, text=self.title_base, font=f_title, bg=bg, fg=title_fg, anchor="w")
+        self.title_lbl.pack(side="left")
         tk.Button(top, text="✕", font=f_small, relief="flat", bg=bg, fg=fg, activebackground=bg,
-                  activeforeground=title_fg, bd=0, cursor="hand2", command=self.close).pack(side="right")
+                  activeforeground=title_fg, bd=0, padx=4, cursor="hand2", command=self.close).pack(side="right")
         self.close_all_btn = tk.Button(top, text="모두 닫기", font=f_small, relief="flat", bg=bg, fg=p["muted"],
                                        activebackground=bg, activeforeground=fg, bd=0, cursor="hand2",
                                        command=mgr.close_all)
-        tk.Label(box, text=text, font=f_body, bg=bg, fg=fg, wraplength=self.width - 36, justify="left",
-                 anchor="w").pack(fill="x", pady=(8, 10))
+        self.body_lbl = tk.Label(box, text=text, font=f_body, bg=bg, fg=fg, wraplength=self.width - 36, justify="left",
+                                 anchor="w")
+        self.body_lbl.pack(fill="x", pady=(8, 10))
         row = tk.Frame(box, bg=bg)
         row.pack(fill="x")
+        tk.Button(row, text="📋 복사", font=f_small, relief="flat", bg=bg, fg=p["muted"],
+                  activebackground=bg, activeforeground=fg, bd=0, cursor="hand2",
+                  command=lambda t=text: self.copy_body(t)).pack(side="left")
         for label, fn in actions:
             tk.Button(row, text=label, font=f_small, relief="flat", bg=p["btn_bg"], fg=p["fg"],
                       activebackground=p["btn_active"], activeforeground=p["fg"],
@@ -100,7 +106,20 @@ class AlertPopup:
                       cursor="hand2", command=lambda f=fn: self.pick(f)).pack(side="right", padx=(6, 0))
         w.bind("<Enter>", self.pause_timer)
         w.bind("<Leave>", self.resume_timer)
+        w.bind("<Escape>", lambda e: self.close())
+        for part in (w, box, top, self.title_lbl, self.body_lbl):
+            part.bind("<Button-3>", lambda e: self.close())
         self._schedule(self.left_ms)
+
+    def copy_body(self, text):
+        if not self.alive() or not text:
+            return
+        try:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(text)
+            self.title_lbl.config(text=f"{self.title_base}  ✓ 복사됨")
+        except tk.TclError:
+            pass
 
     def set_multi(self, multi):
         if not self.alive():
@@ -126,9 +145,13 @@ class AlertPopup:
             if self.timer_started is not None:
                 elapsed = int((time.monotonic() - self.timer_started) * 1000)
                 self.left_ms = max(2000, self.left_ms - elapsed)
+            if hasattr(self, "title_lbl"):
+                self.title_lbl.config(text=f"{self.title_base}  ⏸")
 
     def resume_timer(self, _e=None):
         if self.timer_id is None and self.left_ms > 0 and self.alive():
+            if hasattr(self, "title_lbl"):
+                self.title_lbl.config(text=self.title_base)
             self._schedule(self.left_ms)
 
     def pick(self, fn):

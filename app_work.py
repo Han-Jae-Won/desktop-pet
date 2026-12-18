@@ -32,13 +32,25 @@ class WorkMixin:
         if self.memos.update(memo, text):
             self.after_memo_change()
 
+    def _push_trash(self, kind, item, pos=0):
+        stack = getattr(self, "trash_stack", None)
+        if stack is None:
+            stack = self.trash_stack = []
+        entry = (kind, dict(item), pos)
+        stack.append(entry)
+        del stack[:-15]
+        self.trash = entry
+
+    def has_trash(self):
+        return bool(getattr(self, "trash_stack", None) or getattr(self, "trash", None))
+
     def memo_delete(self, i):
         dead_memo = None
         dead_sid = None
         if 0 <= i < len(self.memos.items):
             dead_memo = self.memos.items[i]
             dead_sid = dead_memo.get("sid")
-            self.trash = ("memo", dict(dead_memo), i)   # '되돌려줘'
+            self._push_trash("memo", dead_memo, i)      # '되돌려줘' · Ctrl+Z 다단계 복원
         self.memos.delete(i)
         if dead_memo is not None:
             for ed in list(getattr(self, "_memo_editors", ())):
@@ -73,12 +85,17 @@ class WorkMixin:
         return it
 
     def undo_delete(self):
-        """방금 지운 할 일·메모·알림을 되살림. 반환: 대답."""
-        t = getattr(self, "trash", None)
+        """방금 지운 할 일·메모·알림을 되살림 (최대 15단계 스택). 반환: 대답."""
+        stack = getattr(self, "trash_stack", None)
+        if stack:
+            t = stack.pop()
+            self.trash = stack[-1] if stack else None
+        else:
+            t = getattr(self, "trash", None)
+            self.trash = None
         if not t:
-            return "되돌릴 게 없어요. (방금 지운 할 일·메모·알림 하나만 되살릴 수 있어요)"
+            return "되돌릴 게 없어요. (방금 지운 할 일·메모·알림을 되살릴 수 있어요)"
         kind, it, pos = t
-        self.trash = None
         if kind == "todo":
             it = dict(it, id=max((x["id"] for x in self.todos.items), default=0) + 1)
             self.todos.items.insert(min(pos, len(self.todos.items)), it)
@@ -284,7 +301,7 @@ class WorkMixin:
     def todo_delete(self, tid):
         it = self.todos.get(tid)
         if it:
-            self.trash = ("todo", dict(it), self.todos.items.index(it))
+            self._push_trash("todo", it, self.todos.items.index(it))
         self.todos.delete(tid)
         if self.pomo_task == tid:
             self.pomo_task = None
@@ -444,7 +461,7 @@ class WorkMixin:
     def delete_reminder(self, rid):
         it = next((r for r in self.reminders if r["id"] == rid), None)
         if it:
-            self.trash = ("reminder", dict(it), 0)
+            self._push_trash("reminder", it, 0)
         self.reminders = [r for r in self.reminders if r["id"] != rid]
         self.save_reminders()
         self.tray.update_menu()

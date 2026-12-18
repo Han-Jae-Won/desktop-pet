@@ -424,6 +424,9 @@ class StickyNoteWindow:
         w.bind("<Control-T>", lambda e: (self.toggle_topmost(), "break")[1])
         w.bind("<Control-f>", lambda e: self._focus_input())
         w.bind("<Control-F>", lambda e: self._focus_input())
+        if kind in ("todo", "memo_board"):
+            w.bind("<Control-z>", self._on_ctrl_z)
+            w.bind("<Control-Z>", self._on_ctrl_z)
 
         self._apply_geometry()
         self._apply_body_state()
@@ -719,11 +722,15 @@ class StickyNoteWindow:
             prod.TodoEditWindow(self.app, it)
 
     def _delete_todo_by_id(self, tid):
+        it = self.app.todos.get(tid)
         if hasattr(self.app, "todo_delete"):
             self.app.todo_delete(tid)
         else:
+            if it:
+                self.mgr._local_trash.append(("todo", dict(it)))
             self.app.todos.delete(tid)
             self.mgr.sync_todos()
+        self._flash_undo_toast("할 일을 삭제했어요")
 
     def _set_todo_due(self, tid, text):
         if hasattr(self.app, "todo_set_due"):
@@ -1068,8 +1075,47 @@ class StickyNoteWindow:
         if hasattr(self.app, "memo_delete"):
             self.app.memo_delete(idx)
         else:
+            if 0 <= idx < len(self.app.memos.items):
+                self.mgr._local_trash.append(("memo", dict(self.app.memos.items[idx])))
             self.app.memos.delete(idx)
             self.mgr.sync_memos()
+        if self.alive():
+            self._flash_undo_toast("메모를 삭제했어요")
+
+    def _flash_undo_toast(self, prefix):
+        if not self.alive() or not hasattr(self, "status_lbl"):
+            return
+        self._flash_status(f"🗑 {prefix} · 클릭 또는 Ctrl+Z 로 되돌리기")
+        self.status_lbl.config(cursor="hand2")
+        self.status_lbl.bind("<Button-1>", lambda e: self._undo_last_delete())
+
+    def _on_ctrl_z(self, e=None):
+        fw = self.win.focus_get() if self.alive() else None
+        if isinstance(fw, (tk.Entry, tk.Text)) and fw.get() if isinstance(fw, tk.Entry) else False:
+            return None
+        return self._undo_last_delete()
+
+    def _undo_last_delete(self):
+        if hasattr(self.app, "undo_delete") and (not hasattr(self.app, "has_trash") or self.app.has_trash()):
+            msg = self.app.undo_delete()
+            self._flash_status(f"↩ {msg}")
+            return "break"
+        if self.mgr._local_trash:
+            kind, it = self.mgr._local_trash.pop()
+            if kind == "todo":
+                it = dict(it, id=max((x["id"] for x in self.app.todos.items), default=0) + 1)
+                self.app.todos.items.append(it)
+                self.app.todos.save()
+                self.mgr.sync_todos()
+                self._flash_status(f"↩ 할 일 '{it['text'][:18]}' 되살렸어요!")
+            else:
+                self.app.memos.items.insert(0, it)
+                self.app.memos.save()
+                self.mgr.sync_memos()
+                self._flash_status("↩ 삭제한 메모를 되살렸어요!")
+            return "break"
+        self._flash_status("되돌릴 삭제 항목이 없어요.")
+        return "break"
 
     def _add_todo_inline(self):
         text = self.todo_entry.get().strip()
@@ -1478,6 +1524,9 @@ class StickyNoteWindow:
         m = tk.Menu(self.win, tearoff=0)
         m.add_command(label="📋 클립보드에 복사", command=self.copy_all_content)
         m.add_command(label="+ 새 메모 포스트잇", command=self.new_note)
+        can_undo = (hasattr(self.app, "has_trash") and self.app.has_trash()) or bool(self.mgr._local_trash)
+        if can_undo:
+            m.add_command(label="↩ 방금 지운 항목 되돌리기 (Ctrl+Z)", command=self._undo_last_delete)
         if self.rec["kind"] != "todo":
             m.add_command(label="📌 오늘 할 일 포스트잇 열기", command=self.mgr.open_todo_sticky)
         if self.rec["kind"] != "memo_board":
@@ -1562,6 +1611,7 @@ class StickyManager:
         self.records = []          # [{id, kind, memo_sid?, color, x, y, w, h, topmost, locked, collapsed}]
         self.windows = {}          # id -> StickyNoteWindow
         self._split_state = {}     # (mon_idx, mode) -> 회전 오프셋
+        self._local_trash = []     # 테스트/단독 모드용 삭제 복원 스택
         self.visible = bool(app.settings.get("sticky_on", True))
         self._load()
 
